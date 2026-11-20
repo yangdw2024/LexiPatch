@@ -127,7 +127,7 @@
 | 固定输入 | `tests/fixtures/` | 11 个受支持 fixture + 1 个不支持文件，覆盖正常、空、非法、特殊字符、多层目录和翻译状态 |
 | 仓库卫生 | `.gitignore`、两个 tracked pyc、`eslint.config.js` | 缓存停止跟踪并防复发；lint 排除生成物/隔离样本/XML fixture，但保留 `src` 检查 |
 | 既有发布修复 | `README.md`、`npm/bin/lexipatch.js`、`src-tauri/tauri.conf.json`、`Cargo.lock` | 删除不存在的 PyPI 安装假设；使用 NSIS；锁文件与 app 2.0.1 对齐 |
-| 证据文档 | `docs/TASK_PLAN.md`、`docs/FAILURE_LESSONS.md`、本报告 | 记录基线、FL-004 至 FL-016、命令、结果和未验证项 |
+| 证据文档 | `docs/TASK_PLAN.md`、`docs/FAILURE_LESSONS.md`、本报告 | 记录基线、FL-004 至 FL-017、命令、结果和未验证项 |
 
 ### 6.3 修改前后验收矩阵
 
