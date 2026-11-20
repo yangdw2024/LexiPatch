@@ -21,14 +21,15 @@ function main() {
 
   const check = spawnSync(py, ["-c", "import lexipatch"], { stdio: "ignore" });
   if (check.status !== 0) {
-    console.error("[lexipatch] Installing lexipatch Python engine from PyPI...");
-    const install = spawnSync(py, ["-m", "pip", "install", "--quiet", "lexipatch"], {
-      stdio: "inherit",
-    });
-    if (install.status !== 0) {
-      console.error("[lexipatch] Failed to install lexipatch via pip.");
-      process.exit(install.status || 1);
-    }
+    console.error(
+      "[lexipatch] lexipatch Python engine not found.\n" +
+      "  Build it from source:\n" +
+      "    pip install --upgrade build\n" +
+      "    python -m build python/\n" +
+      "    pip install python/dist/*.whl\n" +
+      "PyPI package is coming soon."
+    );
+    process.exit(1);
   }
 
   const args = ["-m", "lexipatch.cli", ...process.argv.slice(2)];

@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $ver = 'v22.11.0'
 $arch = 'win-x64'
 $url = "https://nodejs.org/dist/$ver/node-$ver-$arch.zip"
-$dest = 'D:\nodejs'
+$dest = Join-Path $env:LOCALAPPDATA 'Programs\nodejs'
 $zip = "$env:TEMP\node-$ver-$arch.zip"
 
 Write-Output "Downloading $url"
