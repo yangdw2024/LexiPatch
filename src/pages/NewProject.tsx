@@ -34,7 +34,7 @@ export default function NewProject() {
     try {
       const files = await api.scanDirectory(dir);
       setScanned(files);
-      setSelected(new Set(files.map((f) => f.absPath)));
+      setSelected(new Set(files.filter((f) => f.status === "translatable" && f.previewUnitCount > 0).map((f) => f.absPath)));
     } catch (e) {
       setError(String(e));
     } finally {
@@ -55,6 +55,8 @@ export default function NewProject() {
         format: ext,
         sizeBytes: 0,
         previewUnitCount: 0,
+        status: "unknown",
+        error: null,
       };
     });
     setScanned((prev) => {
@@ -83,7 +85,9 @@ export default function NewProject() {
       setError("请填写项目名称和目标软件名称");
       return;
     }
-    const chosenFiles = scanned.filter((f) => selected.has(f.absPath));
+    const chosenFiles = scanned.filter(
+      (f) => selected.has(f.absPath) && f.status !== "empty" && f.status !== "invalid"
+    );
     if (chosenFiles.length === 0) {
       setError("请至少扫描或选择一个可翻译的资源文件");
       return;
@@ -236,11 +240,13 @@ export default function NewProject() {
           <div className="max-h-64 overflow-auto border border-slate-800 rounded-md divide-y divide-slate-800/70">
             {scanned.map((f) => {
               const checked = selected.has(f.absPath);
+              const selectable = f.status === "translatable" || f.status === "unknown";
               return (
                 <div
                   key={f.absPath}
-                  onClick={() => toggleSelect(f.absPath)}
-                  className="px-3 py-2 flex items-center justify-between text-xs hover:bg-slate-800/40 cursor-pointer"
+                  onClick={() => selectable && toggleSelect(f.absPath)}
+                  title={f.error || undefined}
+                  className={`px-3 py-2 flex items-center justify-between text-xs ${selectable ? "hover:bg-slate-800/40 cursor-pointer" : "opacity-70 cursor-not-allowed"}`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     {checked ? (
@@ -254,7 +260,15 @@ export default function NewProject() {
                     <span className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 uppercase">
                       {f.format}
                     </span>
-                    {f.previewUnitCount > 0 && <span>{f.previewUnitCount} 词条</span>}
+                    <span>
+                      {f.status === "empty"
+                        ? "0 词条（无可翻译内容）"
+                        : f.status === "invalid"
+                          ? "无法解析"
+                          : f.status === "unknown"
+                            ? "待解析"
+                            : `${f.previewUnitCount} 词条`}
+                    </span>
                   </div>
                 </div>
               );

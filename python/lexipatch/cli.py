@@ -4,14 +4,39 @@ import os
 import re
 import shutil
 import sys
+import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+import yaml
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
 
 SUPPORTED_EXTS = {
     ".json", ".arb", ".yaml", ".yml", ".toml",
     ".properties", ".ini", ".cfg", ".conf",
     ".po", ".pot", ".xml", ".resx", ".ts",
+}
+
+FORMAT_BY_EXT = {
+    ".json": "json",
+    ".arb": "arb",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".toml": "toml",
+    ".properties": "properties",
+    ".ini": "ini",
+    ".cfg": "ini",
+    ".conf": "ini",
+    ".po": "po",
+    ".pot": "po",
+    ".xml": "xml",
+    ".resx": "resx",
+    ".ts": "ts",
 }
 
 SKIP_DIRS = {
@@ -60,15 +85,102 @@ def scan_directory(root_dir: str) -> List[Dict[str, Any]]:
             if ext not in SUPPORTED_EXTS:
                 continue
             fpath = Path(cur) / fname
+            size = fpath.stat().st_size
+            if size > 8 * 1024 * 1024:
+                continue
             rel = fpath.relative_to(root).as_posix()
+            error = None
+            try:
+                units = extract_file(str(fpath))
+            except (OSError, UnicodeError, ValueError, ET.ParseError, yaml.YAMLError) as exc:
+                units = []
+                error = str(exc)
+            status = "invalid" if error else ("translatable" if units else "empty")
             results.append({
                 "relPath": rel,
                 "absPath": str(fpath),
-                "format": ext.lstrip("."),
-                "sizeBytes": fpath.stat().st_size,
+                "format": FORMAT_BY_EXT[ext],
+                "sizeBytes": size,
+                "previewUnitCount": len(units),
+                "status": status,
+                "error": error,
             })
     results.sort(key=lambda x: x["relPath"])
     return results
+
+
+def _walk_structured(node: Any, prefix: str, units: List[Dict[str, str]], is_arb: bool = False) -> None:
+    if isinstance(node, str) and prefix and node.strip():
+        if is_arb and prefix.startswith("@"):
+            return
+        units.append({"key": prefix, "source": node})
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            _walk_structured(value, f"{prefix}[{index}]", units, is_arb)
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            if is_arb and str(key).startswith("@"):
+                continue
+            next_key = f"{prefix}.{key}" if prefix else str(key)
+            _walk_structured(value, next_key, units, is_arb)
+
+
+def _po_unquote(token: str) -> str:
+    try:
+        return json.loads(token.strip())
+    except (json.JSONDecodeError, TypeError):
+        return token.strip().strip('"')
+
+
+def _extract_po(raw: str, units: List[Dict[str, str]]) -> None:
+    lines = raw.splitlines()
+    index = 0
+    unit_index = 0
+    while index < len(lines):
+        line = lines[index].strip()
+        if not line.startswith("msgid "):
+            index += 1
+            continue
+        msgid = _po_unquote(line[6:])
+        index += 1
+        while index < len(lines) and lines[index].strip().startswith('"'):
+            msgid += _po_unquote(lines[index])
+            index += 1
+        msgstr = ""
+        if index < len(lines) and lines[index].strip().startswith("msgstr "):
+            msgstr = _po_unquote(lines[index].strip()[7:])
+            index += 1
+            while index < len(lines) and lines[index].strip().startswith('"'):
+                msgstr += _po_unquote(lines[index])
+                index += 1
+        if msgid:
+            units.append({"key": f"msg_{unit_index}", "source": msgid, "target": msgstr})
+            unit_index += 1
+
+
+def _extract_xml(raw: str, ext: str, units: List[Dict[str, str]]) -> None:
+    root = ET.fromstring(raw)
+    if ext == ".ts":
+        for index, message in enumerate(root.iter("message")):
+            source = message.findtext("source") or ""
+            if source.strip():
+                units.append({
+                    "key": f"ts_{index}",
+                    "source": source,
+                    "target": message.findtext("translation") or "",
+                })
+    elif ext == ".resx":
+        for data in root.iter("data"):
+            source = data.findtext("value") or ""
+            key = data.attrib.get("name", "")
+            if key and source.strip():
+                units.append({"key": key, "source": source})
+    else:
+        for element in root.iter("string"):
+            source = element.text or ""
+            key = element.attrib.get("name", "")
+            if key and source.strip():
+                units.append({"key": key, "source": source})
 
 
 def extract_file(file_path: str) -> List[Dict[str, str]]:
@@ -77,38 +189,34 @@ def extract_file(file_path: str) -> List[Dict[str, str]]:
     raw = p.read_text(encoding="utf-8")
     units: List[Dict[str, str]] = []
     if ext in {".json", ".arb"}:
-        data = json.loads(raw)
-
-        def walk(node: Any, prefix: str) -> None:
-            if isinstance(node, str) and prefix and node.strip():
-                if ext == ".arb" and prefix.startswith("@"):
-                    return
-                units.append({"key": prefix, "source": node})
-            elif isinstance(node, list):
-                for i, v in enumerate(node):
-                    walk(v, f"{prefix}[{i}]")
-            elif isinstance(node, dict):
-                for k, v in node.items():
-                    if ext == ".arb" and str(k).startswith("@"):
-                        continue
-                    nk = f"{prefix}.{k}" if prefix else str(k)
-                    walk(v, nk)
-
-        walk(data, "")
+        _walk_structured(json.loads(raw), "", units, ext == ".arb")
+    elif ext in {".yaml", ".yml"}:
+        _walk_structured(yaml.safe_load(raw), "", units)
+    elif ext == ".toml":
+        _walk_structured(tomllib.loads(raw), "", units)
+    elif ext in {".po", ".pot"}:
+        _extract_po(raw, units)
+    elif ext in {".xml", ".resx", ".ts"}:
+        _extract_xml(raw, ext, units)
     elif ext in {".ini", ".cfg", ".conf", ".properties"}:
         section = ""
+        is_properties = ext == ".properties"
         for line in raw.splitlines():
-            s = line.strip()
-            if not s or s.startswith("#") or s.startswith(";") or s.startswith("!"):
+            stripped = line.strip()
+            comment = stripped.startswith("#") or (not is_properties and stripped.startswith(";")) or (is_properties and stripped.startswith("!"))
+            if not stripped or comment:
                 continue
-            if ext != ".properties" and s.startswith("[") and s.endswith("]"):
-                section = s[1:-1].strip()
+            if not is_properties and stripped.startswith("[") and stripped.endswith("]"):
+                section = stripped[1:-1].strip()
                 continue
-            if "=" in line:
-                k, v = line.split("=", 1)
-                key = f"{section}.{k.strip()}" if section else k.strip()
-                if key and v.strip():
-                    units.append({"key": key, "source": v.strip()})
+            separators = [pos for pos in (line.find("="), line.find(":") if is_properties else -1) if pos >= 0]
+            if separators:
+                pos = min(separators)
+                key = line[:pos].strip()
+                value = line[pos + 1:].strip()
+                full_key = f"{section}.{key}" if section else key
+                if full_key and value:
+                    units.append({"key": full_key, "source": value})
     return units
 
 
@@ -135,7 +243,8 @@ def patch_dir(target_dir: str, files_map: Dict[str, str], patch_id: str = "defau
             else:
                 entries[rel] = False
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(content, encoding="utf-8")
+        with dest.open("w", encoding="utf-8", newline="") as stream:
+            stream.write(content)
         count += 1
 
     record_path.write_text(json.dumps({"patch_id": patch_id, "entries": entries}, indent=2), encoding="utf-8")

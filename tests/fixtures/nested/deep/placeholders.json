@@ -1,0 +1,5 @@
+{
+  "greeting": "Hello {name}, you have %d messages",
+  "markup": "<b>Save</b> {{now}}",
+  "multiline": "First line\nSecond line\tTabbed"
+}

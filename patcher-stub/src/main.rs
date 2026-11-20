@@ -407,6 +407,77 @@ fn restore_backup(payload: &EmbeddedPayload, target_dir: &Path) -> Result<String
     Ok(logs.join("\r\n"))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    fn test_payload(root: &Path, original: &[u8], patched: &[u8]) -> EmbeddedPayload {
+        fs::write(root.join("nested/existing.ini"), original).unwrap();
+        let mut cursor = Cursor::new(Vec::new());
+        let mut zip = ZipWriter::new(&mut cursor);
+        let opts = SimpleFileOptions::default();
+        zip.start_file("files/nested/existing.ini", opts).unwrap();
+        zip.write_all(patched).unwrap();
+        zip.start_file("files/new.ini", opts).unwrap();
+        zip.write_all(b"new = file\n").unwrap();
+        zip.finish().unwrap();
+
+        EmbeddedPayload {
+            manifest: PatchManifest {
+                patch_id: "patch_test".into(),
+                project_name: "Fixture".into(),
+                software_name: "Fixture".into(),
+                version: "1.0.0".into(),
+                author: "Test".into(),
+                note: String::new(),
+                exe_name: None,
+                default_paths: vec![],
+                created_at: "now".into(),
+                files: vec![
+                    PatchFileEntry {
+                        target_path: "nested/existing.ini".into(),
+                        original_sha256: Some(hex::encode(Sha256::digest(original))),
+                        patched_sha256: hex::encode(Sha256::digest(patched)),
+                        unit_count: 1,
+                    },
+                    PatchFileEntry {
+                        target_path: "new.ini".into(),
+                        original_sha256: None,
+                        patched_sha256: hex::encode(Sha256::digest(b"new = file\n")),
+                        unit_count: 1,
+                    },
+                ],
+            },
+            zip_bytes: cursor.into_inner(),
+        }
+    }
+
+    #[test]
+    fn install_and_restore_preserve_original_bytes() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("lexipatch_patcher_{nonce}"));
+        fs::create_dir_all(root.join("nested")).unwrap();
+        let original = [0, 255, 1, 2, 3, 128];
+        let patched = b"file = translated\n";
+        let payload = test_payload(&root, &original, patched);
+
+        apply_patch(&payload, &root).unwrap();
+        assert_eq!(fs::read(root.join("nested/existing.ini")).unwrap(), patched);
+        assert!(root.join("new.ini").is_file());
+
+        restore_backup(&payload, &root).unwrap();
+        assert_eq!(fs::read(root.join("nested/existing.ini")).unwrap(), original);
+        assert!(!root.join("new.ini").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
 // ============== Win32 Native GUI ==============
 
 const ID_EDIT_DIR: usize = 101;

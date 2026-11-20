@@ -136,6 +136,42 @@ fn group_units(units: &[TranslationUnit]) -> HashMap<String, Vec<TranslationUnit
     map
 }
 
+struct RenderedPatchFile<'a> {
+    file: &'a ResourceFile,
+    bytes: Vec<u8>,
+    unit_count: usize,
+}
+
+fn render_effective_files<'a>(
+    files: &'a [ResourceFile],
+    by_file: &HashMap<String, Vec<TranslationUnit>>,
+) -> Result<Vec<RenderedPatchFile<'a>>, String> {
+    let mut rendered = Vec::new();
+    for file in files {
+        let file_units = by_file.get(&file.id).map(|v| v.as_slice()).unwrap_or(&[]);
+        let has_effective_translation = file_units
+            .iter()
+            .any(|u| !u.target.trim().is_empty() && u.target != u.source);
+        if !has_effective_translation {
+            continue;
+        }
+        let bytes = render_output_bytes(file, file_units)?;
+        let is_binary_conversion = file.format == "ts"
+            && file.target_rel_path.to_ascii_lowercase().ends_with(".qm");
+        if is_binary_conversion || bytes.as_slice() != file.raw_content.as_bytes() {
+            rendered.push(RenderedPatchFile {
+                file,
+                bytes,
+                unit_count: file_units.len(),
+            });
+        }
+    }
+    if rendered.is_empty() {
+        return Err("项目没有任何实际翻译变更，已阻止生成空补丁。".into());
+    }
+    Ok(rendered)
+}
+
 pub fn build_exe_patcher(
     app: &AppHandle,
     db: &DbState,
@@ -154,6 +190,8 @@ pub fn build_exe_patcher(
     }
     let units = db.list_units(project_id, None)?;
     let by_file = group_units(&units);
+    let rendered_files = render_effective_files(&files, &by_file)?;
+    let unit_count = rendered_files.iter().map(|f| f.unit_count).sum::<usize>() as i64;
 
     let stub_path = locate_patcher_stub(app)?;
     let stub_bytes = fs::read(&stub_path).map_err(|e| format!("读取补丁引导器失败: {e}"))?;
@@ -167,10 +205,9 @@ pub fn build_exe_patcher(
         let mut zip = ZipWriter::new(&mut zip_buf);
         let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
-        for file in &files {
-            let file_units = by_file.get(&file.id).map(|v| v.as_slice()).unwrap_or(&[]);
-            let patched_vec = render_output_bytes(file, file_units)?;
-            let patched_bytes = patched_vec.as_slice();
+        for rendered in &rendered_files {
+            let file = rendered.file;
+            let patched_bytes = rendered.bytes.as_slice();
             let patched_hash = sha256_hex(patched_bytes);
 
             let target_norm = file.target_rel_path.replace('\\', "/");
@@ -183,7 +220,7 @@ pub fn build_exe_patcher(
                 target_path: target_norm,
                 original_sha256: Some(file.original_sha256.clone()),
                 patched_sha256: patched_hash,
-                unit_count: file_units.len(),
+                unit_count: rendered.unit_count,
             });
         }
 
@@ -228,8 +265,8 @@ pub fn build_exe_patcher(
         version: version.to_string(),
         build_type: "exe".into(),
         output_path: output_path.to_string(),
-        file_count: files.len() as i64,
-        unit_count: units.len() as i64,
+        file_count: rendered_files.len() as i64,
+        unit_count,
         note: note.to_string(),
         created_at: chrono::Utc::now().timestamp_millis(),
     };
@@ -253,6 +290,8 @@ pub fn build_zip_package(
     }
     let units = db.list_units(project_id, None)?;
     let by_file = group_units(&units);
+    let rendered_files = render_effective_files(&files, &by_file)?;
+    let unit_count = rendered_files.iter().map(|f| f.unit_count).sum::<usize>() as i64;
 
     let out_p = Path::new(output_path);
     if let Some(parent) = out_p.parent() {
@@ -262,19 +301,18 @@ pub fn build_zip_package(
     let mut zip = ZipWriter::new(f);
     let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
-    for file in &files {
-        let file_units = by_file.get(&file.id).map(|v| v.as_slice()).unwrap_or(&[]);
-        let patched_bytes = render_output_bytes(file, file_units)?;
+    for rendered in &rendered_files {
+        let file = rendered.file;
         let entry_path = format!("localized/{}", file.target_rel_path.replace('\\', "/"));
         zip.start_file(&entry_path, opts).map_err(|e| e.to_string())?;
-        zip.write_all(&patched_bytes)
+        zip.write_all(&rendered.bytes)
             .map_err(|e| e.to_string())?;
     }
 
     let translated = units.iter().filter(|u| !u.target.trim().is_empty()).count();
     let readme = format!(
         "{} ({}) 汉化包\n版本: {}\n文件数: {}\n词条数: {} (已翻译 {})\n说明: {}\n\n将 localized/ 目录内文件覆盖至软件安装目录即可。\n由 译铸 LexiPatch v2.0 生成。",
-        project.name, project.software, version, files.len(), units.len(), translated, note
+        project.name, project.software, version, rendered_files.len(), unit_count, translated, note
     );
     zip.start_file("README.txt", opts).map_err(|e| e.to_string())?;
     zip.write_all(readme.as_bytes()).map_err(|e| e.to_string())?;
@@ -286,11 +324,90 @@ pub fn build_zip_package(
         version: version.to_string(),
         build_type: "zip".into(),
         output_path: output_path.to_string(),
-        file_count: files.len() as i64,
-        unit_count: units.len() as i64,
+        file_count: rendered_files.len() as i64,
+        unit_count,
         note: note.to_string(),
         created_at: chrono::Utc::now().timestamp_millis(),
     };
     db.record_patch_build(build.clone())?;
     Ok(build)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::init_db;
+
+    struct TestProject {
+        root: PathBuf,
+        db: DbState,
+        project_id: String,
+    }
+
+    impl TestProject {
+        fn new(raw_content: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("lexipatch_packager_{}", Uuid::new_v4().simple()));
+            fs::create_dir_all(&root).unwrap();
+            let db = init_db(&root.join("test.db")).unwrap();
+            let project = db
+                .create_project(
+                    "Fixture".into(),
+                    "Fixture".into(),
+                    "1.0.0".into(),
+                    None,
+                    None,
+                    vec![],
+                    String::new(),
+                )
+                .unwrap();
+            db.add_resource_file(&project.id, "app.ini", "app.ini", "ini", raw_content)
+                .unwrap();
+            Self {
+                root,
+                db,
+                project_id: project.id,
+            }
+        }
+
+        fn output(&self) -> String {
+            self.root.join("patch.zip").to_string_lossy().to_string()
+        }
+    }
+
+    impl Drop for TestProject {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn zip_rejects_project_without_translation_units() {
+        let case = TestProject::new("; no translatable values\n[empty]\nblank =\n");
+        let result = build_zip_package(&case.db, &case.project_id, "1.0.0", "", &case.output());
+        assert!(result.is_err(), "an empty project must not produce a patch");
+        assert!(!case.root.join("patch.zip").exists());
+    }
+
+    #[test]
+    fn zip_rejects_targets_that_do_not_change_source_content() {
+        let case = TestProject::new("[menu]\nfile = File\n");
+        let units = case.db.list_units(&case.project_id, None).unwrap();
+        case.db.update_unit(&units[0].id, "File", "translated").unwrap();
+
+        let result = build_zip_package(&case.db, &case.project_id, "1.0.0", "", &case.output());
+        assert!(result.is_err(), "source-identical output must not produce a patch");
+        assert!(!case.root.join("patch.zip").exists());
+    }
+
+    #[test]
+    fn zip_accepts_a_real_translation_change() {
+        let case = TestProject::new("; keep\n[menu]\nfile = File\n");
+        let units = case.db.list_units(&case.project_id, None).unwrap();
+        case.db.update_unit(&units[0].id, "文件", "translated").unwrap();
+
+        let output = case.output();
+        let result = build_zip_package(&case.db, &case.project_id, "1.0.0", "", &output);
+        assert!(result.is_ok(), "real translation failed: {:?}", result.err());
+        assert!(case.root.join("patch.zip").is_file());
+    }
 }

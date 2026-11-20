@@ -56,6 +56,40 @@ pub fn parse_content(content: &str, format: &str) -> Vec<ParsedEntry> {
     }
 }
 
+pub fn validate_content(content: &str, format: &str) -> Result<(), String> {
+    match format {
+        "json" | "arb" => serde_json::from_str::<serde_json::Value>(content)
+            .map(|_| ())
+            .map_err(|e| format!("JSON 语法无效: {e}")),
+        "yaml" => serde_yml::from_str::<serde_yml::Value>(content)
+            .map(|_| ())
+            .map_err(|e| format!("YAML 语法无效: {e}")),
+        "toml" => content
+            .parse::<toml_edit::DocumentMut>()
+            .map(|_| ())
+            .map_err(|e| format!("TOML 语法无效: {e}")),
+        "xml" | "resx" | "ts" => {
+            let mut reader = Reader::from_str(content);
+            let mut has_root = false;
+            loop {
+                match reader.read_event() {
+                    Ok(Event::Start(_)) | Ok(Event::Empty(_)) => has_root = true,
+                    Ok(Event::Eof) => {
+                        return if has_root {
+                            Ok(())
+                        } else {
+                            Err("XML 语法无效: 缺少根元素".into())
+                        };
+                    }
+                    Ok(_) => {}
+                    Err(e) => return Err(format!("XML 语法无效: {e}")),
+                }
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Format-preserving patch: applies translated `units` onto `raw_content`.
 pub fn patch_content(raw_content: &str, format: &str, units: &[TranslationUnit]) -> String {
     let map: HashMap<&str, &str> = units
@@ -870,5 +904,12 @@ mod tests {
         assert!(patched.contains("<translation>保存</translation>"));
         assert!(patched.contains("<translation>退出</translation>"));
         assert!(!patched.contains("unfinished"));
+    }
+
+    #[test]
+    fn xml_validation_requires_a_root_but_allows_an_empty_root() {
+        assert!(validate_content("", "xml").is_err());
+        assert!(validate_content("<?xml version=\"1.0\"?>", "xml").is_err());
+        assert!(validate_content("<root/>", "xml").is_ok());
     }
 }

@@ -97,6 +97,8 @@ export interface ScannedFileInfo {
   format: string;
   sizeBytes: number;
   previewUnitCount: number;
+  status: "translatable" | "empty" | "invalid" | "unknown";
+  error?: string | null;
 }
 
 export interface TranslateProgressEvent {

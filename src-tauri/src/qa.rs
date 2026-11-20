@@ -11,7 +11,7 @@ fn placeholder_regex() -> &'static Regex {
             (\{\{[^{}]+\}\})            # {{mustache}}
             |(\$\{[^{}]+\})             # ${template}
             |(\{[0-9a-zA-Z_.:-]+\})     # {0}, {name}
-            |(%(?:\d+\$)?[+#0\- ]*(?:\d+)?(?:\.\d+)?[hlLzjt]*[diuoxXfFeEgGaAcspn%]) # printf %s, %1$d
+            |(%(?:\d+\$)?[+\#0\- ]*(?:\d+)?(?:\.\d+)?[hlLzjt]*[diuoxXfFeEgGaAcspn%]) # printf %s, %1$d
             |(</?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^>]*)?/?>) # HTML/XML tags
             |(\\[ntr])                  # escape sequences \n \t \r
             "
@@ -70,4 +70,36 @@ pub fn validate_translation(source: &str, target: &str) -> Option<String> {
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qa_accepts_preserved_placeholders_and_special_characters() {
+        let source = "Hello {name}: %d <b>items</b>\\nNext\\t{{token}}";
+        let target = "{name}，你好：%d <b>个项目</b>\\n下一行\\t{{token}}";
+        assert_eq!(validate_translation(source, target), None);
+    }
+
+    #[test]
+    fn qa_rejects_missing_extra_and_wrong_placeholders() {
+        let missing = validate_translation("Hello {name}, %d", "你好，%d").unwrap();
+        assert!(missing.contains("{name}"));
+
+        let extra = validate_translation("Hello {name}", "你好 {name} %s").unwrap();
+        assert!(extra.contains("%s"));
+
+        let wrong = validate_translation("Hello %d", "你好 %s").unwrap();
+        assert!(wrong.contains("%d") || wrong.contains("%s"));
+
+        let duplicate = validate_translation("%s / %s", "值 %s").unwrap();
+        assert!(duplicate.contains("%s"));
+    }
+
+    #[test]
+    fn qa_ignores_empty_targets() {
+        assert_eq!(validate_translation("Hello {name}", "  "), None);
+    }
 }

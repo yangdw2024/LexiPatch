@@ -1,5 +1,5 @@
 use crate::models::ScannedFileInfo;
-use crate::parsers::{infer_format, is_supported_extension, parse_content};
+use crate::parsers::{infer_format, is_supported_extension, parse_content, validate_content};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
@@ -50,14 +50,22 @@ pub fn scan_directory(root_dir: &str) -> Result<Vec<ScannedFileInfo>, String> {
         if meta.len() > 8 * 1024 * 1024 {
             continue;
         }
-        let Ok(content) = fs::read_to_string(path) else {
-            continue;
-        };
         let format = infer_format(name);
-        let parsed = parse_content(&content, &format);
-        if parsed.is_empty() {
-            continue;
-        }
+        let (preview_unit_count, status, error) = match fs::read_to_string(path) {
+            Ok(content) => match validate_content(&content, &format) {
+                Ok(()) => {
+                    let count = parse_content(&content, &format).len();
+                    let status = if count > 0 { "translatable" } else { "empty" };
+                    (count, status.to_string(), None)
+                }
+                Err(e) => (0, "invalid".to_string(), Some(e)),
+            },
+            Err(e) => (
+                0,
+                "invalid".to_string(),
+                Some(format!("文件读取失败（需要 UTF-8 文本）: {e}")),
+            ),
+        };
         let rel = path
             .strip_prefix(root)
             .unwrap_or(path)
@@ -69,7 +77,9 @@ pub fn scan_directory(root_dir: &str) -> Result<Vec<ScannedFileInfo>, String> {
             rel_path: rel,
             format,
             size_bytes: meta.len(),
-            preview_unit_count: parsed.len(),
+            preview_unit_count,
+            status,
+            error,
         });
     }
 
@@ -79,4 +89,93 @@ pub fn scan_directory(root_dir: &str) -> Result<Vec<ScannedFileInfo>, String> {
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    fn scan_fixtures() -> Vec<ScannedFileInfo> {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("tests/fixtures");
+        scan_directory(&root.to_string_lossy()).unwrap()
+    }
+
+    #[test]
+    fn scan_keeps_supported_empty_files_and_nested_paths() {
+        let results = scan_fixtures();
+        let by_path: HashMap<_, _> = results
+            .iter()
+            .map(|f| (f.rel_path.as_str(), f.preview_unit_count))
+            .collect();
+
+        assert_eq!(results.len(), 11, "supported empty and invalid files must remain visible");
+        assert!(!by_path.contains_key("unsupported.txt"));
+        assert_eq!(by_path.get("nested/normal.ini"), Some(&3));
+        assert_eq!(by_path.get("nested/deep/placeholders.json"), Some(&3));
+        assert_eq!(by_path.get("empty.ini"), Some(&0));
+        assert_eq!(by_path.get("empty.xml"), Some(&0));
+        assert_eq!(by_path.get("invalid.json"), Some(&0));
+        assert_eq!(by_path.get("qt_states.ts"), Some(&3));
+        assert_eq!(by_path.get("sample.po"), Some(&1));
+        assert_eq!(by_path.get("sample.properties"), Some(&2));
+        assert_eq!(by_path.get("sample.resx"), Some(&1));
+        assert_eq!(by_path.get("sample.toml"), Some(&1));
+        assert_eq!(by_path.get("sample.yaml"), Some(&2));
+
+        let empty = results.iter().find(|f| f.rel_path == "empty.ini").unwrap();
+        assert_eq!(empty.status, "empty");
+        assert_eq!(empty.error, None);
+        for rel in ["empty.xml", "invalid.json"] {
+            let invalid = results.iter().find(|f| f.rel_path == rel).unwrap();
+            assert_eq!(invalid.status, "invalid");
+            assert!(invalid.error.is_some());
+        }
+        for rel in [
+            "nested/normal.ini",
+            "nested/deep/placeholders.json",
+            "qt_states.ts",
+            "sample.po",
+            "sample.properties",
+            "sample.resx",
+            "sample.toml",
+            "sample.yaml",
+        ] {
+            let translatable = results.iter().find(|f| f.rel_path == rel).unwrap();
+            assert_eq!(translatable.status, "translatable");
+            assert_eq!(translatable.error, None);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the local isolated G1 VESTA copy"]
+    fn isolated_vesta_is_visible_but_has_no_translatable_units() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("build/g1-sandbox/VESTA-win64");
+        let results = scan_directory(&root.to_string_lossy()).unwrap();
+        assert_eq!(results.len(), 5);
+        assert!(results.iter().all(|f| f.status == "empty" && f.preview_unit_count == 0));
+    }
+
+    #[test]
+    #[ignore = "requires the local isolated G1 QtGrace copy"]
+    fn isolated_qtgrace_ts_contains_real_translatable_units() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("build/g1-sandbox/QtGrace_v027_Win7_64bit/src");
+        let results = scan_directory(&root.to_string_lossy()).unwrap();
+        let ts = results
+            .iter()
+            .find(|f| f.rel_path == "qt_grace_zh_CN.ts")
+            .unwrap();
+        assert_eq!(ts.status, "translatable");
+        assert_eq!(ts.preview_unit_count, 3775);
+    }
 }

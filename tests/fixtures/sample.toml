@@ -1,0 +1,4 @@
+# Keep this comment
+[ui]
+title = "My App" # inline comment
+count = 5

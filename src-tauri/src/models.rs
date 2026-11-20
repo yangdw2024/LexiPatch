@@ -131,6 +131,8 @@ pub struct ScannedFileInfo {
     pub format: String,
     pub size_bytes: u64,
     pub preview_unit_count: usize,
+    pub status: String, // translatable | empty | invalid
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
