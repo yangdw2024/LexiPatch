@@ -26,6 +26,8 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - uses: ilammy/msvc-dev-cmd@v1
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
