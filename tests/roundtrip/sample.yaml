@@ -1,0 +1,10 @@
+# Header comment - must stay intact
+app:
+  title: "Welcome {name}" # inline title comment
+  subtitle: 'Press %s to continue'
+  port: 8080 # numeric stays untouched
+  debug: false
+
+menu:
+  - "File"
+  - "Untouched"

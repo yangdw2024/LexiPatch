@@ -1,0 +1,13 @@
+﻿{
+    "z_first": "First {0}",
+    "a_second": {
+        "escaped": "Line1\n\"Quoted\"\t%s",
+        "count": 42,
+        "enabled": true,
+        "empty": null
+    },
+    "items": [
+        "Item {{name}}",
+        "KeepUntouched"
+    ]
+}

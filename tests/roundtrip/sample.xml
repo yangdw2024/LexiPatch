@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Keep XML comment -->
+    <string name="app_name" translatable="false">LexiPatch</string>
+    <string name="greeting">Hello %1$s &amp; &lt;User&gt; {0}</string>
+    <plurals name="items_count">
+        <item quantity="one">%d item</item>
+        <item quantity="other">%d items</item>
+    </plurals>
+</resources>

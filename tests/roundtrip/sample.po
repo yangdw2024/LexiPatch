@@ -1,0 +1,20 @@
+# Translator comment
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#. Extracted comment
+#: src/main.c:42
+#, c-format
+msgctxt "menu"
+msgid "Open "
+"\"%s\"\nNow"
+msgstr ""
+
+#: src/files.c:10
+#, c-format
+msgid "%d file selected"
+msgid_plural "%d files selected"
+msgstr[0] ""
+msgstr[1] ""

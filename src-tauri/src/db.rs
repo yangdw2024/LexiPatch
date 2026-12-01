@@ -10,6 +10,8 @@ use std::path::Path;
 use std::sync::Mutex;
 use uuid::Uuid;
 
+pub type UnitBatchUpdate = (String, String, String, Option<String>, Vec<String>, i64);
+
 pub struct DbState {
     pub conn: Mutex<Connection>,
 }
@@ -261,6 +263,7 @@ impl DbState {
         Ok(list.into_iter().find(|p| p.id == id))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn create_project(
         &self,
         name: String,
@@ -287,6 +290,7 @@ impl DbState {
             .ok_or_else(|| "创建项目后查询失败".into())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_project_meta(
         &self,
         id: &str,
@@ -494,7 +498,7 @@ impl DbState {
     pub fn batch_apply_translations(
         &self,
         project_id: &str,
-        updates: &[(String, String, String, Option<String>, Vec<String>, i64)],
+        updates: &[UnitBatchUpdate],
     ) -> Result<(), String> {
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;

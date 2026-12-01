@@ -1,0 +1,10 @@
+# Preserve exact CRLF/LF & UTF-8 BOM bytes in round-trip test fixtures
+tests/roundtrip/* -text
+tests/fixtures/* -text
+
+# Keep GitHub Linguist focused on core Rust + TypeScript application
+tests/** linguist-vendored
+scripts/** linguist-generated
+python/** linguist-vendored
+npm/** linguist-vendored
+build/** linguist-vendored

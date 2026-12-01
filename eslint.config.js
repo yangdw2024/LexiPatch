@@ -10,7 +10,8 @@ export default tseslint.config(
       'dist/**',
       'build/**',
       'target/**',
-      'tests/fixtures/qt_states.ts',
+      'tests/**',
+      'python/**',
     ],
   },
   {

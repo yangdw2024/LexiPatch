@@ -1,11 +1,11 @@
-mod commands;
-mod db;
-mod llm;
-mod models;
-mod packager;
-mod parsers;
-mod qa;
-mod scanner;
+pub mod commands;
+pub mod db;
+pub mod llm;
+pub mod models;
+pub mod packager;
+pub mod parsers;
+pub mod qa;
+pub mod scanner;
 
 use tauri::Manager;
 

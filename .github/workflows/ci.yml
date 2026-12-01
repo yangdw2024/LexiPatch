@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build patcher-stub resource for Tauri build script
+        run: |
+          cargo build --release -p transcore-patcher
+          New-Item -ItemType Directory -Force -Path src-tauri/resources | Out-Null
+          Copy-Item target/release/transcore-patcher.exe src-tauri/resources/patcher-stub.exe -Force
+
+      - name: Run Rust workspace tests (unit + 10-format roundtrip + patcher safety)
+        run: cargo test --workspace
+
+      - name: Run Rust clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Install JS dependencies and check frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm check
+          pnpm lint
+          pnpm build
+
+      - name: Run Python CLI tests
+        run: |
+          python -m py_compile python/lexipatch/__init__.py python/lexipatch/cli.py
+          python -m unittest discover -s python/tests -v

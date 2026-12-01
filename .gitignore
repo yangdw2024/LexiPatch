@@ -11,3 +11,36 @@ __pycache__/
 *.db-shm
 .DS_Store
 Thumbs.db
+
+# Credentials & local secrets
+.env
+.env.*
+!.env.example
+*cred*
+*token*
+*secret*
+*.key
+*.pem
+*.p12
+
+# Built executables & local scratch/recordings
+*.exe
+*.msi
+*.zip
+*.mp4
+src-tauri/resources/*.exe
+.trae/
+.trae-html-share-packages/
+build/f_*.png
+build/g_*.png
+build/h_*.png
+build/k_*.png
+build/v_*.png
+build/shot_*.png
+build/window_*.png
+build/sheet.png
+build/screenshot_*.png
+build/g1-evidence/
+build/g1-sandbox/
+build/VESTA_AUDIT_REPORT.html
+build/参赛材料/

@@ -36,6 +36,7 @@ pub fn get_project(db: State<DbState>, id: String) -> Result<Option<Project>, St
     db.get_project(&id)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn create_project(
     db: State<DbState>,
@@ -50,6 +51,7 @@ pub fn create_project(
     db.create_project(name, software, version, source_dir, exe_name, default_paths, description)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn update_project_meta(
     db: State<DbState>,

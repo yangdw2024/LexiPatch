@@ -1,0 +1,8 @@
+# Top TOML comment
+[window]
+title = "App {0}" # keep inline
+width = 1280
+fullscreen = false
+
+[messages]
+warn = "Check \"%s\"\nNext line"

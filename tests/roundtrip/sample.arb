@@ -1,0 +1,16 @@
+{
+  "@@locale": "en",
+  "appTitle": "LexiPatch {version}",
+  "@appTitle": {
+    "description": "Application title",
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "filePlural": "{count, plural, =0{No files} =1{1 file} other{{count} files}}",
+  "@filePlural": {
+    "description": "Plural message"
+  }
+}

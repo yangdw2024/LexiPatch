@@ -1,0 +1,11 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <!-- Keep RESX comment -->
+  <data name="IconBytes" type="System.Drawing.Bitmap" mimetype="application/x-microsoft.net.object.binary.base64">
+    <value>AAEAAAD/////</value>
+  </data>
+  <data name="SavePrompt" xml:space="preserve">
+    <value>Save {0} changes?</value>
+    <comment>Shown on close</comment>
+  </data>
+</root>
