@@ -334,10 +334,7 @@ fn is_clean_tcl_ui_string(s: &str) -> bool {
         return false;
     }
     let lower = s.to_ascii_lowercase();
-    if lower.contains("::") || lower.contains(".tcl") || lower.contains("http://") || lower.contains("https://") {
-        return false;
-    }
-    true
+    !(lower.contains("::") || lower.contains(".tcl") || lower.contains("http://") || lower.contains("https://"))
 }
 
 fn extract_ascii_ui_strings(slice: &[u8], out: &mut BTreeSet<String>) {
