@@ -6,18 +6,25 @@
 
 ---
 
-## 界面与补丁演示
+## 界面、补丁与原生软件实机汉化演示
 
 | 桌面端工作台 | 独立 `.exe` 补丁安装与回滚 |
 |---|---|
 | ![LexiPatch Workbench](docs/images/workbench.png) | ![LexiPatch Patcher Rollback](docs/images/patcher-rollback.png) |
 
+| VESTA（wxWidgets x64 原生程序 · 零字节修改原 exe） | VMD 1.9.3（FLTK + Tcl/Tk x64 原生程序 · 零字节修改原 exe） |
+|---|---|
+| ![VESTA Localized](docs/images/vesta-localized.png) | ![VMD Localized](docs/images/vmd-localized.png) |
+
 ---
 
-## 核心特性与 10 种格式无损回写
+## 核心特性
 
 - **10 种外部本地化格式无损回写（Round-Trip Preservation）**：
   支持 `JSON` / `ARB` / `YAML` / `TOML` / `Java .properties` / `INI` / `Gettext .po` / `XML` / `RESX` / `Qt .ts`，在 `tests/roundtrip/` 覆盖注释、键序、缩进、CRLF/LF 换行、UTF-8 BOM、转义符、`{0}`/`%s` 占位符与复数规则（Gettext `msgid_plural`、Android `<plurals>`、Qt `<numerusform>`）回归测试。
+- **Windows x64 原生二进制非侵入式运行时汉化（`pe_hook` + `lexipatch-hook`）**：
+  - 面向无外部语言包的原生 C++/wxWidgets/FLTK/MFC/Tk 软件（如 **VESTA**、**VMD**）：自动解析 PE32+ 导入表，识别可代理系统 DLL（`msimg32.dll` / `winmm.dll` / `version.dll`），静态提取 `.rdata` 界面词条并支持运行时未译词条实时捕获（`lexipatch_captured.json`）。
+  - 通过纯 Rust 编译的通用代理 DLL 挂接 Win32/GDI/UxTheme IAT（`CreateWindowExW`、`SetWindowTextW`、`InsertMenuItemW`、`AppendMenuW`、`SendMessageW`、`DrawTextW`、`TextOutW`、`ExtTextOutW`、`GetTextExtentPoint32W`、`DrawThemeTextEx` 等），**零字节修改原 `.exe`**，删除代理 DLL 与 `lexipatch_l10n.json` 即可 100% 瞬间还原。
 - **高并发大模型翻译引擎**：支持 DeepSeek、通义千问、OpenAI、本地 Ollama 及任意 OpenAI 兼容网关（支持 `/v1/models` 模型目录拉取、`reasoning_effort` 思考强度、上下文窗口与最大输出配置、指数退避重试及多模态截图上下文）。
 - **占位符 QA 自动校验**：自动检查 `%s`、`%d`、`{0}`、`{{var}}`、`${var}`、HTML/XML 标签与 `\n`/`\t` 转义符是否缺失或多余。
 - **独立 `.exe` 汉化安装器（`patcher-stub`）**：
@@ -50,12 +57,13 @@
 
 ---
 
-## 能力边界与真实软件核验说明
+## 真实软件核验与能力边界
 
-- **外部结构化资源型软件（完整闭环已验证）**：如基于 Qt `.ts`/`.qm` 的 **QtGrace**（`src/qt_grace_zh_CN.ts` → `qt_grace_zh_CN.qm`），可通过扫描/提取、大模型翻译、`lrelease` 编译并打入独立 `.exe` 补丁完成界面汉化与完整回滚。
-- **纯编译二进制 / 非标准脚本 UI 软件（已知边界，当前不声称支持）**：
-  - **VESTA（`VESTA.exe`）**：wxWidgets 编译二进制，目录内 5 个 `.ini` 为数值渲染配置，含 **0 条可译 UI 词条**；LexiPatch 扫描器将其标记为 `empty` 并阻止生成空壳补丁。
-  - **VMD（`vmd.exe` + Tcl/Tk 插件）**：主界面为 FLTK C++ 编译二进制，插件为 `.tcl` 脚本；在未引入二进制字符串补丁或 Tcl AST 提取器前，无法通过外部 10 种文本资源格式实现完整汉化。
+- **外部结构化资源型软件（已实机验证）**：如基于 Qt `.ts`/`.qm` 的 **QtGrace**（`src/qt_grace_zh_CN.ts` → `qt_grace_zh_CN.qm`），可通过扫描/提取、大模型翻译、`lrelease` 编译并打入独立 `.exe` 补丁完成界面汉化与完整回滚。
+- **Windows x64 原生编译二进制软件（非侵入式 `pe_hook` 已实机验证）**：
+  - **VESTA（`VESTA.exe`，wxWidgets x64）**：通过代理 `msimg32.dll` + Win32/GDI/UxTheme IAT Hook 实现菜单栏、工具栏、左侧面板、按钮及底部页签完整中文渲染；原 `VESTA.exe` 零字节修改，卸载补丁即可 100% 瞬间回滚。
+  - **VMD 1.9.3（`vmd.exe`，FLTK + Tcl/Tk x64）**：通过代理 `winmm.dll` + Win32/GDI IAT Hook（含 `TextOutW`/`GetTextExtentPoint32W`/`CreateFontA` CJK 字体链接修复）实现 `VMD 主窗口` 与 `图形表示` 等核心界面中文渲染；原 `vmd.exe` 零字节修改，卸载补丁即可 100% 瞬间回滚。
+- **已知边界**：当前 `lexipatch-hook` 仅支持 **Windows x64（PE32+）** 且导入 `msimg32.dll`、`winmm.dll` 或 `version.dll` 的原生程序；32 位 x86 程序、Electron/CEF 网页渲染器或完全自定义位图字体渲染的软件不在当前代理覆盖范围内。
 
 ---
 
@@ -65,9 +73,10 @@
 # 1. 安装前端依赖
 pnpm install
 
-# 2. 编译独立 .exe 补丁引导器
-cargo build --release -p transcore-patcher
+# 2. 编译独立 .exe 补丁引导器与原生运行时汉化代理 DLL
+cargo build --release -p transcore-patcher -p lexipatch-hook
 Copy-Item target\release\transcore-patcher.exe src-tauri\resources\patcher-stub.exe -Force
+Copy-Item target\release\lexipatch_hook.dll src-tauri\resources\lexipatch_hook.dll -Force
 
 # 3. 运行全工作区测试（含 10 格式 Round-Trip 回归套件与补丁安全测试）
 cargo test --workspace

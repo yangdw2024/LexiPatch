@@ -65,6 +65,43 @@ fn locate_patcher_stub(app: &AppHandle) -> Result<PathBuf, String> {
     Err("未找到独立补丁引导器 (patcher-stub.exe)，请先编译 patcher-stub。".into())
 }
 
+fn locate_hook_dll(app: Option<&AppHandle>) -> Result<PathBuf, String> {
+    let mut candidates = Vec::new();
+    if let Some(app) = app {
+        if let Ok(res_dir) = app.path().resource_dir() {
+            candidates.push(res_dir.join("lexipatch_hook.dll"));
+            candidates.push(res_dir.join("resources").join("lexipatch_hook.dll"));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("lexipatch_hook.dll"));
+            candidates.push(dir.join("resources").join("lexipatch_hook.dll"));
+            if let Some(target_dir) = dir.parent() {
+                candidates.push(target_dir.join("release").join("lexipatch_hook.dll"));
+                candidates.push(target_dir.join("debug").join("lexipatch_hook.dll"));
+            }
+        }
+    }
+    candidates.push(PathBuf::from("src-tauri/resources/lexipatch_hook.dll"));
+    candidates.push(PathBuf::from("target/release/lexipatch_hook.dll"));
+    candidates.push(PathBuf::from("../target/release/lexipatch_hook.dll"));
+
+    for c in candidates {
+        if c.is_file() {
+            return Ok(c);
+        }
+    }
+    Err("未找到运行时汉化代理库 (lexipatch_hook.dll)，请先编译 lexipatch-hook。".into())
+}
+
+fn extract_pe_hook_proxy_dll(raw_content: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(raw_content)
+        .ok()
+        .and_then(|v| v.get("proxy_dll")?.as_str().map(|s| s.to_string()))
+        .unwrap_or_else(|| "msimg32.dll".to_string())
+}
+
 fn find_lrelease() -> Option<PathBuf> {
     if let Ok(out) = std::process::Command::new("where").arg("lrelease").output() {
         if out.status.success() {
@@ -216,12 +253,38 @@ pub fn build_exe_patcher(
                 .map_err(|e| e.to_string())?;
             zip.write_all(patched_bytes).map_err(|e| e.to_string())?;
 
+            let is_pe_hook = file.format == "pe_hook";
             manifest_files.push(PatchFileEntry {
-                target_path: target_norm,
-                original_sha256: Some(file.original_sha256.clone()),
+                target_path: target_norm.clone(),
+                original_sha256: if is_pe_hook {
+                    None
+                } else {
+                    Some(file.original_sha256.clone())
+                },
                 patched_sha256: patched_hash,
                 unit_count: rendered.unit_count,
             });
+
+            if is_pe_hook {
+                let hook_dll_path = locate_hook_dll(Some(app))?;
+                let hook_bytes = fs::read(&hook_dll_path)
+                    .map_err(|e| format!("读取运行时汉化代理库失败: {e}"))?;
+                let proxy_name = extract_pe_hook_proxy_dll(&file.raw_content);
+                let proxy_target = match target_norm.rsplit_once('/') {
+                    Some((dir, _)) => format!("{}/{}", dir, proxy_name),
+                    None => proxy_name,
+                };
+                let proxy_zip_name = format!("files/{}", proxy_target);
+                zip.start_file(&proxy_zip_name, opts)
+                    .map_err(|e| e.to_string())?;
+                zip.write_all(&hook_bytes).map_err(|e| e.to_string())?;
+                manifest_files.push(PatchFileEntry {
+                    target_path: proxy_target,
+                    original_sha256: None,
+                    patched_sha256: sha256_hex(&hook_bytes),
+                    unit_count: 0,
+                });
+            }
         }
 
         let manifest = PatchManifest {
@@ -303,10 +366,26 @@ pub fn build_zip_package(
 
     for rendered in &rendered_files {
         let file = rendered.file;
-        let entry_path = format!("localized/{}", file.target_rel_path.replace('\\', "/"));
+        let target_norm = file.target_rel_path.replace('\\', "/");
+        let entry_path = format!("localized/{}", target_norm);
         zip.start_file(&entry_path, opts).map_err(|e| e.to_string())?;
         zip.write_all(&rendered.bytes)
             .map_err(|e| e.to_string())?;
+
+        if file.format == "pe_hook" {
+            let hook_dll_path = locate_hook_dll(None)?;
+            let hook_bytes = fs::read(&hook_dll_path)
+                .map_err(|e| format!("读取运行时汉化代理库失败: {e}"))?;
+            let proxy_name = extract_pe_hook_proxy_dll(&file.raw_content);
+            let proxy_target = match target_norm.rsplit_once('/') {
+                Some((dir, _)) => format!("{}/{}", dir, proxy_name),
+                None => proxy_name,
+            };
+            let proxy_entry = format!("localized/{}", proxy_target);
+            zip.start_file(&proxy_entry, opts)
+                .map_err(|e| e.to_string())?;
+            zip.write_all(&hook_bytes).map_err(|e| e.to_string())?;
+        }
     }
 
     let translated = units.iter().filter(|u| !u.target.trim().is_empty()).count();
@@ -409,5 +488,46 @@ mod tests {
         let result = build_zip_package(&case.db, &case.project_id, "1.0.0", "", &output);
         assert!(result.is_ok(), "real translation failed: {:?}", result.err());
         assert!(case.root.join("patch.zip").is_file());
+    }
+
+    #[test]
+    fn zip_packages_pe_hook_with_proxy_dll_and_dictionary() {
+        let root = std::env::temp_dir().join(format!("lexipatch_pehook_{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&root).unwrap();
+        let db = init_db(&root.join("test.db")).unwrap();
+        let project = db
+            .create_project(
+                "VESTA Hook".into(),
+                "VESTA".into(),
+                "3.5.8".into(),
+                None,
+                Some("VESTA.exe".into()),
+                vec![],
+                String::new(),
+            )
+            .unwrap();
+        let raw = serde_json::json!({
+            "version": 1,
+            "mode": "translate",
+            "capture_untranslated": false,
+            "proxy_dll": "msimg32.dll",
+            "entries": { "&File": "&File", "Properties...": "Properties..." }
+        })
+        .to_string();
+        db.add_resource_file(&project.id, "VESTA.exe", "lexipatch_l10n.json", "pe_hook", &raw)
+            .unwrap();
+        let units = db.list_units(&project.id, None).unwrap();
+        for u in &units {
+            let tr = if u.key_path == "&File" { "文件(&F)" } else { "属性..." };
+            db.update_unit(&u.id, tr, "translated").unwrap();
+        }
+        let output = root.join("vesta_patch.zip");
+        let res = build_zip_package(&db, &project.id, "1.0.0", "pe_hook test", &output.to_string_lossy());
+        assert!(res.is_ok(), "pe_hook zip packaging failed: {:?}", res.err());
+        let file = fs::File::open(&output).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        assert!(archive.by_name("localized/lexipatch_l10n.json").is_ok());
+        assert!(archive.by_name("localized/msimg32.dll").is_ok());
+        let _ = fs::remove_dir_all(&root);
     }
 }

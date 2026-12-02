@@ -1,5 +1,6 @@
 use crate::models::ScannedFileInfo;
 use crate::parsers::{infer_format, is_supported_extension, parse_content, validate_content};
+use crate::pe_scanner::{detect_pe_hook_target, extract_pe_ui_strings};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
@@ -40,6 +41,37 @@ pub fn scan_directory(root_dir: &str) -> Result<Vec<ScannedFileInfo>, String> {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
+        let lower_name = name.to_ascii_lowercase();
+        if entry.depth() == 1
+            && lower_name.ends_with(".exe")
+            && !lower_name.starts_with("unins")
+            && !lower_name.starts_with("setup")
+            && !lower_name.contains("patcher")
+            && !lower_name.contains("汉化补丁")
+        {
+            if let Ok(meta) = entry.metadata() {
+                if detect_pe_hook_target(path).is_some() {
+                    let count = extract_pe_ui_strings(path).map(|v| v.len()).unwrap_or(0);
+                    if count > 0 {
+                        let rel = path
+                            .strip_prefix(root)
+                            .unwrap_or(path)
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        results.push(ScannedFileInfo {
+                            abs_path: path.to_string_lossy().to_string(),
+                            rel_path: rel,
+                            format: "pe_hook".to_string(),
+                            size_bytes: meta.len(),
+                            preview_unit_count: count,
+                            status: "translatable".to_string(),
+                            error: None,
+                        });
+                    }
+                }
+            }
+            continue;
+        }
         if !is_supported_extension(name) {
             continue;
         }

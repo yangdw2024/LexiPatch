@@ -31,10 +31,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build patcher-stub
+      - name: Build patcher-stub and runtime hook DLL
         run: |
-          cargo build --release -p transcore-patcher
+          cargo build --release -p transcore-patcher -p lexipatch-hook
+          New-Item -ItemType Directory -Force -Path src-tauri\resources | Out-Null
           Copy-Item target\release\transcore-patcher.exe src-tauri\resources\patcher-stub.exe -Force
+          Copy-Item target\release\lexipatch_hook.dll src-tauri\resources\lexipatch_hook.dll -Force
 
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v0

@@ -109,6 +109,7 @@ pub fn parse_content(content: &str, format: &str) -> Vec<ParsedEntry> {
     let (body, _) = strip_bom(content);
     match format {
         "json" | "arb" => parse_json(body, format == "arb"),
+        "pe_hook" => parse_pe_hook(body),
         "yaml" => parse_yaml(body),
         "toml" => parse_toml(body),
         "properties" => parse_properties(body),
@@ -122,7 +123,7 @@ pub fn parse_content(content: &str, format: &str) -> Vec<ParsedEntry> {
 pub fn validate_content(content: &str, format: &str) -> Result<(), String> {
     let (body, _) = strip_bom(content);
     match format {
-        "json" | "arb" => serde_json::from_str::<serde_json::Value>(body)
+        "json" | "arb" | "pe_hook" => serde_json::from_str::<serde_json::Value>(body)
             .map(|_| ())
             .map_err(|e| format!("JSON 语法无效: {e}")),
         "yaml" => serde_yml::from_str::<serde_yml::Value>(body)
@@ -174,6 +175,7 @@ pub fn patch_content(raw_content: &str, format: &str, units: &[TranslationUnit])
 
     let patched = match format {
         "json" | "arb" => patch_json(body, &map, eol, had_trailing_nl),
+        "pe_hook" => patch_pe_hook(body, &map),
         "yaml" => patch_yaml(body, &map, eol, had_trailing_nl),
         "toml" => patch_toml(body, &map, eol, had_trailing_nl),
         "properties" => patch_properties(body, &map, eol, had_trailing_nl),
@@ -188,6 +190,47 @@ pub fn patch_content(raw_content: &str, format: &str, units: &[TranslationUnit])
     } else {
         patched
     }
+}
+
+// ==================== PE_HOOK (Runtime Hook JSON) ====================
+
+fn parse_pe_hook(body: &str) -> Vec<ParsedEntry> {
+    let mut out = Vec::new();
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
+        return out;
+    };
+    if let Some(entries) = val.get("entries").and_then(|v| v.as_object()) {
+        for (k, v) in entries {
+            let val_str = v.as_str().unwrap_or("");
+            if !k.trim().is_empty() {
+                let existing_target = if !val_str.trim().is_empty() && val_str != k {
+                    val_str.to_string()
+                } else {
+                    String::new()
+                };
+                out.push(ParsedEntry {
+                    key_path: k.clone(),
+                    source: k.clone(),
+                    existing_target,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn patch_pe_hook(body: &str, map: &HashMap<&str, &str>) -> String {
+    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(body) else {
+        return body.to_string();
+    };
+    if let Some(entries) = val.get_mut("entries").and_then(|v| v.as_object_mut()) {
+        for (k, v) in entries.iter_mut() {
+            if let Some(&translated) = map.get(k.as_str()) {
+                *v = serde_json::Value::String(translated.to_string());
+            }
+        }
+    }
+    serde_json::to_string_pretty(&val).unwrap_or_else(|_| body.to_string())
 }
 
 // ==================== JSON / ARB ====================

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "src-tauri",
   "patcher-stub",
+  "lexipatch-hook",
 ]
 
 [profile.release]

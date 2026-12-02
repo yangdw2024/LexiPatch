@@ -4,6 +4,7 @@ pub mod llm;
 pub mod models;
 pub mod packager;
 pub mod parsers;
+pub mod pe_scanner;
 pub mod qa;
 pub mod scanner;
 

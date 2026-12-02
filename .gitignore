@@ -29,6 +29,9 @@ Thumbs.db
 *.zip
 *.mp4
 src-tauri/resources/*.exe
+src-tauri/resources/*.dll
+build/sandbox_*/
+build/test_*.png
 .trae/
 .trae-html-share-packages/
 build/f_*.png

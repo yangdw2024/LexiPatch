@@ -208,7 +208,7 @@ export default function NewProject() {
           <div>
             <h2 className="text-sm font-medium text-slate-200">导入待汉化资源文件</h2>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              支持 JSON / ARB / YAML / TOML / Properties / INI / PO / XML / RESX / Qt .ts
+              支持 JSON / ARB / YAML / TOML / Properties / INI / PO / XML / RESX / Qt .ts / Windows x64 原生程序 (.exe)
             </p>
           </div>
           <div className="flex items-center gap-2">

@@ -6,6 +6,7 @@ use crate::models::{
 };
 use crate::packager;
 use crate::parsers::{infer_format, patch_content};
+use crate::pe_scanner::{detect_pe_hook_target, extract_pe_ui_strings};
 use crate::scanner;
 use serde::Deserialize;
 use std::fs;
@@ -92,16 +93,49 @@ pub fn import_project_files(
 ) -> Result<Vec<ResourceFile>, String> {
     let mut created = Vec::new();
     for f in files {
-        let content = if let Some(raw) = f.raw_content {
-            raw
+        let fmt = f.format.clone().unwrap_or_else(|| {
+            if f.rel_path.to_ascii_lowercase().ends_with(".exe") {
+                "pe_hook".to_string()
+            } else {
+                infer_format(&f.rel_path)
+            }
+        });
+        let (content, default_target) = if let Some(raw) = f.raw_content {
+            (raw, f.rel_path.clone())
+        } else if fmt == "pe_hook" {
+            let abs = f
+                .abs_path
+                .as_deref()
+                .ok_or_else(|| format!("文件 {} 缺少路径", f.rel_path))?;
+            let exe_path = std::path::Path::new(abs);
+            let info = detect_pe_hook_target(exe_path)
+                .ok_or_else(|| format!("{} 不是受支持的 Windows x64 运行时汉化目标", f.rel_path))?;
+            let strings = extract_pe_ui_strings(exe_path)?;
+            let mut entries = serde_json::Map::new();
+            for s in strings {
+                entries.insert(s.clone(), serde_json::Value::String(s));
+            }
+            let payload = serde_json::json!({
+                "version": 1,
+                "mode": "translate",
+                "capture_untranslated": false,
+                "proxy_dll": info.proxy_dll,
+                "entries": entries,
+            });
+            let json_text = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+            let target_rel = match f.rel_path.rsplit_once('/') {
+                Some((dir, _)) => format!("{}/lexipatch_l10n.json", dir),
+                None => "lexipatch_l10n.json".to_string(),
+            };
+            (json_text, target_rel)
         } else if let Some(abs) = f.abs_path {
-            fs::read_to_string(&abs)
-                .map_err(|e| format!("读取文件 {} 失败: {e}", abs))?
+            let text = fs::read_to_string(&abs)
+                .map_err(|e| format!("读取文件 {} 失败: {e}", abs))?;
+            (text, f.rel_path.clone())
         } else {
             return Err(format!("文件 {} 缺少内容或路径", f.rel_path));
         };
-        let fmt = f.format.unwrap_or_else(|| infer_format(&f.rel_path));
-        let target = f.target_rel_path.unwrap_or_else(|| f.rel_path.clone());
+        let target = f.target_rel_path.unwrap_or(default_target);
         let rf = db.add_resource_file(&project_id, &f.rel_path, &target, &fmt, &content)?;
         created.push(rf);
     }

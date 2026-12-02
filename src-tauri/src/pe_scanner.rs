@@ -1,0 +1,393 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+#[derive(Debug, Clone)]
+pub struct PeHookInfo {
+    pub proxy_dll: String,
+    pub imported_ui_dlls: Vec<String>,
+}
+
+const SUPPORTED_PROXY_DLLS: &[&str] = &["msimg32.dll", "winmm.dll", "version.dll"];
+
+const COMMON_UI_SINGLE_WORDS: &[&str] = &[
+    "File", "Edit", "View", "Objects", "Style", "Utilities", "Window", "Help", "Tools",
+    "Molecule", "Graphics", "Display", "Mouse", "Extensions", "Representations", "Colors",
+    "Materials", "Labels", "Render", "Quit", "Exit", "Open", "Save", "Close", "Reset",
+    "Apply", "Cancel", "OK", "Yes", "No", "Delete", "Remove", "Add", "Create", "Insert",
+    "Copy", "Cut", "Paste", "Undo", "Redo", "Find", "Replace", "Select", "Clear", "Refresh",
+    "Update", "Import", "Export", "Print", "Properties", "Preferences", "Settings", "Options",
+    "General", "Default", "Defaults", "Advanced", "Appearance", "Boundary", "Orientation",
+    "Atoms", "Bonds", "Polyhedra", "Isosurfaces", "Vectors", "Planes", "Lattice", "Structure",
+    "Crystal", "Phase", "Summary", "Output", "Comment", "Comments", "Perspective", "Orthographic",
+    "Wireframe", "Stick", "Polyhedral", "Show", "Hide", "Visible", "Hidden", "Active", "Fixed",
+    "Top", "Frame", "Frames", "Speed", "Step", "Once", "Loop", "Rock", "Color", "Material",
+    "Selection", "Trajectory", "Periodic", "Lines", "Points", "Licorice", "Ribbons", "Cartoon",
+    "Surface", "Volume", "Opaque", "Transparent", "Thickness", "Resolution", "Radius", "Scale",
+    "Rotate", "Translate", "Zoom", "Center", "About", "Version", "License", "Manual", "Search",
+    "Filter", "Sort", "Name", "Type", "Value", "Size", "Width", "Height", "Coloring", "Drawing",
+    "Method", "Unicolor", "Vol", "ID",
+    "Positioning", "Shapes", "Contours", "Viewpoint", "Preview", "Shininess", "Line", "Edges",
+    "Symmetry", "Negative", "Positive", "Linear", "Logarithmic", "Atomic", "Ionic", "Relative",
+    "Link", "None", "Auto", "Graph", "Element", "Resname", "Grayscale", "Automatically", "Off",
+    "OutlineWidth", "DoF", "step", "speed", "zoom", "Ambient", "Diffuse", "Specular", "Opacity",
+    "Categories", "Names", "Load", "Browse", "Background", "Projection", "Cutoff", "Lighting",
+    "Sections", "Outline", "Mirror", "Clip", "Light", "Lights", "Axes", "Stage", "Stereo",
+    "Quality", "Position", "Rotation", "Angle", "Distance", "Depth", "Near", "Far", "Screen",
+];
+
+struct PeSection {
+    name: String,
+    vaddr: u32,
+    vsize: u32,
+    rptr: u32,
+    rsize: u32,
+}
+
+fn read_u16(data: &[u8], off: usize) -> Option<u16> {
+    let bytes: [u8; 2] = data.get(off..off + 2)?.try_into().ok()?;
+    Some(u16::from_le_bytes(bytes))
+}
+
+fn read_u32(data: &[u8], off: usize) -> Option<u32> {
+    let bytes: [u8; 4] = data.get(off..off + 4)?.try_into().ok()?;
+    Some(u32::from_le_bytes(bytes))
+}
+
+fn read_cstr(data: &[u8], off: usize) -> Option<String> {
+    let slice = data.get(off..)?;
+    let end = slice.iter().position(|&b| b == 0)?;
+    std::str::from_utf8(&slice[..end]).ok().map(|s| s.to_string())
+}
+
+fn parse_pe64_sections(data: &[u8]) -> Option<(u32, Vec<PeSection>)> {
+    if data.len() < 0x100 || &data[0..2] != b"MZ" {
+        return None;
+    }
+    let e_lfanew = read_u32(data, 0x3C)? as usize;
+    if data.get(e_lfanew..e_lfanew + 4)? != b"PE\0\0" {
+        return None;
+    }
+    let num_sec = read_u16(data, e_lfanew + 6)? as usize;
+    let opt_size = read_u16(data, e_lfanew + 20)? as usize;
+    let opt_off = e_lfanew + 24;
+    let magic = read_u16(data, opt_off)?;
+    if magic != 0x020B {
+        // Only x64 PE32+ is supported by the x64 proxy hook DLL
+        return None;
+    }
+    let import_rva = read_u32(data, opt_off + 120)?;
+    let sec_off = opt_off + opt_size;
+    let mut sections = Vec::with_capacity(num_sec);
+    for i in 0..num_sec {
+        let off = sec_off + i * 40;
+        let name_bytes = data.get(off..off + 8)?;
+        let name_end = name_bytes.iter().position(|&b| b == 0).unwrap_or(8);
+        let name = String::from_utf8_lossy(&name_bytes[..name_end]).to_string();
+        let vsize = read_u32(data, off + 8)?;
+        let vaddr = read_u32(data, off + 12)?;
+        let rsize = read_u32(data, off + 16)?;
+        let rptr = read_u32(data, off + 20)?;
+        sections.push(PeSection {
+            name,
+            vaddr,
+            vsize,
+            rptr,
+            rsize,
+        });
+    }
+    Some((import_rva, sections))
+}
+
+fn rva_to_off(rva: u32, sections: &[PeSection]) -> Option<usize> {
+    for s in sections {
+        let span = s.vsize.max(s.rsize);
+        if rva >= s.vaddr && rva < s.vaddr.saturating_add(span) {
+            return Some((s.rptr + (rva - s.vaddr)) as usize);
+        }
+    }
+    None
+}
+
+/// Inspects a Windows x64 PE executable's Import Directory to determine whether
+/// LexiPatch's non-destructive runtime proxy hook can localize it.
+pub fn detect_pe_hook_target(exe_path: &Path) -> Option<PeHookInfo> {
+    let data = fs::read(exe_path).ok()?;
+    detect_pe_hook_from_bytes(&data)
+}
+
+pub fn detect_pe_hook_from_bytes(data: &[u8]) -> Option<PeHookInfo> {
+    let (import_rva, sections) = parse_pe64_sections(data)?;
+    if import_rva == 0 {
+        return None;
+    }
+    let mut off = rva_to_off(import_rva, &sections)?;
+    let mut imported_dlls: Vec<String> = Vec::new();
+    for _ in 0..512 {
+        let ilt_rva = read_u32(data, off)?;
+        let name_rva = read_u32(data, off + 12)?;
+        if ilt_rva == 0 && name_rva == 0 {
+            break;
+        }
+        if let Some(name_off) = rva_to_off(name_rva, &sections) {
+            if let Some(dll) = read_cstr(data, name_off) {
+                imported_dlls.push(dll);
+            }
+        }
+        off += 20;
+    }
+
+    let imported_ui_dlls: Vec<String> = imported_dlls
+        .iter()
+        .filter(|d| {
+            let l = d.to_ascii_lowercase();
+            l == "user32.dll" || l == "gdi32.dll" || l == "uxtheme.dll"
+        })
+        .cloned()
+        .collect();
+
+    if imported_ui_dlls.is_empty() {
+        return None;
+    }
+
+    let proxy_dll = SUPPORTED_PROXY_DLLS.iter().find_map(|candidate| {
+        imported_dlls
+            .iter()
+            .find(|d| d.eq_ignore_ascii_case(candidate))
+            .map(|_| (*candidate).to_string())
+    })?;
+
+    Some(PeHookInfo {
+        proxy_dll,
+        imported_ui_dlls,
+    })
+}
+
+/// Extracts candidate human-readable UI strings from a PE64 `.rdata` section,
+/// merged with any `lexipatch_captured.json` recorded during live runtime capture.
+pub fn extract_pe_ui_strings(exe_path: &Path) -> Result<Vec<String>, String> {
+    let data = fs::read(exe_path).map_err(|e| format!("读取 PE 文件失败: {}", e))?;
+    let mut set = BTreeSet::new();
+
+    // 1. Merge runtime-captured strings if present next to the executable
+    if let Some(parent) = exe_path.parent() {
+        let cap_path = parent.join("lexipatch_captured.json");
+        if let Ok(raw) = fs::read_to_string(&cap_path) {
+            if let Ok(items) = serde_json::from_str::<Vec<String>>(&raw) {
+                for s in items {
+                    let t = s.trim();
+                    if !t.is_empty() && t.len() <= 200 {
+                        set.insert(t.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Static extraction from .rdata / .data
+    if let Some((_, sections)) = parse_pe64_sections(&data) {
+        for sec in &sections {
+            if sec.name == ".rdata" || sec.name == "_RDATA" {
+                let start = sec.rptr as usize;
+                let end = start.saturating_add(sec.rsize as usize).min(data.len());
+                if start < end {
+                    let slice = &data[start..end];
+                    extract_ascii_ui_strings(slice, &mut set);
+                    extract_utf16le_ui_strings(slice, &mut set);
+                }
+            }
+        }
+    }
+
+    Ok(set.into_iter().collect())
+}
+
+fn extract_ascii_ui_strings(slice: &[u8], out: &mut BTreeSet<String>) {
+    let mut i = 0usize;
+    let n = slice.len();
+    while i < n {
+        if is_printable_ascii(slice[i]) {
+            let start = i;
+            while i < n && (is_printable_ascii(slice[i]) || slice[i] == b'\t') {
+                i += 1;
+            }
+            if i < n && slice[i] == 0 {
+                let len = i - start;
+                if (2..=96).contains(&len) {
+                    if let Ok(s) = std::str::from_utf8(&slice[start..i]) {
+                        if is_likely_ui_string(s) {
+                            out.insert(s.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+}
+
+fn extract_utf16le_ui_strings(slice: &[u8], out: &mut BTreeSet<String>) {
+    let mut i = 0usize;
+    let n = slice.len();
+    let mut buf: Vec<u16> = Vec::with_capacity(96);
+    while i + 1 < n {
+        let ch = u16::from_le_bytes([slice[i], slice[i + 1]]);
+        if (0x20..=0x7E).contains(&ch) || ch == 0x0009 {
+            buf.clear();
+            while i + 1 < n {
+                let c = u16::from_le_bytes([slice[i], slice[i + 1]]);
+                if (0x20..=0x7E).contains(&c) || c == 0x0009 {
+                    if buf.len() < 96 {
+                        buf.push(c);
+                    } else {
+                        buf.clear();
+                        break;
+                    }
+                    i += 2;
+                } else {
+                    if c == 0 && buf.len() >= 2 {
+                        let s = String::from_utf16_lossy(&buf);
+                        if is_likely_ui_string(&s) {
+                            out.insert(s);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        i += 2;
+    }
+}
+
+fn is_printable_ascii(b: u8) -> bool {
+    (0x20..=0x7E).contains(&b)
+}
+
+pub fn is_likely_ui_string(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.len() < 2 || trimmed.len() > 96 {
+        return false;
+    }
+    if !trimmed.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    // Reject obvious non-UI technical strings
+    let lower = trimmed.to_ascii_lowercase();
+    for bad in [
+        ".?av", ".?au", "std::", "http://", "https://", "://", "\\", ".dll", ".exe", ".cpp",
+        ".cxx", ".hpp", ".obj", ".pdb", ".lib", ".png", ".jpg", ".svg", ".ttf", ".otf", ".glsl",
+        "opengl", "gl_", "wgl", "cuda", "nvml", "ospray", "embree", "msvc", "ucrt", "api-ms-",
+        "kernel32", "user32", "gdi32", "ntdll", "comctl", "shell32", "ole32", "advapi",
+        "wxmsw", "fltk", "tcl_", "tk_", "error:", "warning:", "fatal:", "assert", "0x", "@@",
+        "__cdecl", "__stdcall", "nullptr", "malloc", "printf", "scanf", "stderr", "stdout",
+    ] {
+        if lower.contains(bad) {
+            return false;
+        }
+    }
+    // Reject strings containing code-like punctuation
+    if trimmed.bytes().any(|b| matches!(b, b'{' | b'}' | b'<' | b'>' | b';' | b'=' | b'|' | b'^' | b'`' | b'~' | b'$' | b'#' | b'@' | b'[' | b']')) {
+        return false;
+    }
+    // Reject format specifiers like %s, %d, %f
+    if trimmed.contains('%') {
+        return false;
+    }
+    // Reject snake_case / double-underscore technical identifiers
+    if trimmed.contains('_') {
+        return false;
+    }
+
+    // Strip leading & mnemonic and optional \tShortcut for classification
+    let main_part = trimmed.split('\t').next().unwrap_or(trimmed);
+    let clean = main_part.replace('&', "");
+    let clean_stem = clean
+        .trim_end_matches("...")
+        .trim_end_matches(':')
+        .trim();
+
+    if clean_stem.is_empty() {
+        return false;
+    }
+
+    // 1. Menu item with mnemonic or shortcut or ellipsis: "&File", "&Open...\tCtrl+O", "Properties..."
+    let has_mnemonic = main_part.starts_with('&') && main_part.len() >= 3;
+    let has_shortcut = trimmed.contains('\t');
+    let has_ellipsis = main_part.ends_with("...");
+    let has_colon = main_part.ends_with(':') && clean_stem.len() >= 3;
+
+    if (has_mnemonic || has_shortcut || has_ellipsis || has_colon)
+        && clean_stem.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        && clean_stem.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '/' | '(' | ')' | '+' | '.' | ',' | '%' | '~'))
+    {
+        return true;
+    }
+
+    // 2. Multi-word English UI phrase starting with Capital letter (up to 16 words)
+    if clean_stem.contains(' ') {
+        let words: Vec<&str> = clean_stem.split_whitespace().collect();
+        if words.len() >= 2
+            && words.len() <= 16
+            && words[0].chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            && words.iter().all(|w| {
+                !w.is_empty()
+                    && w.len() <= 24
+                    && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '/' | '(' | ')' | '.' | ',' | '\'' | '+' | ':' | '~' | '%'))
+            })
+        {
+            // Reject ALL CAPS phrases (constants/headers)
+            let alpha_count = clean_stem.chars().filter(|c| c.is_ascii_alphabetic()).count();
+            let lower_count = clean_stem.chars().filter(|c| c.is_ascii_lowercase()).count();
+            if alpha_count >= 4 && lower_count >= 2 {
+                return true;
+            }
+        }
+    }
+
+    // 3. Hyphenated UI labels (e.g. "Ball-and-stick", "Space-filling", "Auto-scale")
+    if clean_stem.contains('-') && !clean_stem.contains(' ') {
+        let parts: Vec<&str> = clean_stem.split('-').collect();
+        if parts.len() >= 2
+            && parts.len() <= 4
+            && parts[0].chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            && parts
+                .iter()
+                .all(|p| p.len() >= 2 && p.chars().all(|c| c.is_ascii_alphabetic()))
+        {
+            let lower_count = clean_stem.chars().filter(|c| c.is_ascii_lowercase()).count();
+            if lower_count >= 2 {
+                return true;
+            }
+        }
+    }
+
+    // 4. Curated common single-word UI labels
+    if COMMON_UI_SINGLE_WORDS.contains(&clean_stem) {
+        return true;
+    }
+
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_string_filter_keeps_menus_and_rejects_code_noise() {
+        assert!(is_likely_ui_string("&File"));
+        assert!(is_likely_ui_string("&Open...\tCtrl+O"));
+        assert!(is_likely_ui_string("Properties..."));
+        assert!(is_likely_ui_string("Graphical Representations"));
+        assert!(is_likely_ui_string("Apply Changes Automatically"));
+        assert!(is_likely_ui_string("Ball-and-stick"));
+        assert!(is_likely_ui_string("Molecule"));
+
+        assert!(!is_likely_ui_string(".?AVwxWindow@@"));
+        assert!(!is_likely_ui_string("USER32.dll"));
+        assert!(!is_likely_ui_string("GL_TEXTURE_2D"));
+        assert!(!is_likely_ui_string("some_internal_func"));
+        assert!(!is_likely_ui_string("https://example.com"));
+        assert!(!is_likely_ui_string("C:\\Windows\\System32"));
+    }
+}
