@@ -115,9 +115,48 @@ fn rva_to_off(rva: u32, sections: &[PeSection]) -> Option<usize> {
 
 /// Inspects a Windows x64 PE executable's Import Directory to determine whether
 /// LexiPatch's non-destructive runtime proxy hook can localize it.
+///
+/// For modular C++/Qt64 applications whose launcher `.exe` delegates UI & audio/multimedia
+/// calls to a sibling DLL (e.g. `gview.exe` -> `QtGui4.dll` -> `WINMM.dll`), this falls back
+/// to scanning immediate PE32+ sibling `.dll` files in the same directory.
 pub fn detect_pe_hook_target(exe_path: &Path) -> Option<PeHookInfo> {
     let data = fs::read(exe_path).ok()?;
-    detect_pe_hook_from_bytes(&data)
+    parse_pe64_sections(&data)?;
+    if let Some(direct) = detect_pe_hook_from_bytes(&data) {
+        return Some(direct);
+    }
+
+    let parent = exe_path.parent()?;
+    let mut sibling_dlls: Vec<std::path::PathBuf> = fs::read_dir(parent)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+        })
+        .collect();
+    sibling_dlls.sort();
+
+    for dll_path in sibling_dlls.into_iter().take(64) {
+        let Some(name) = dll_path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if SUPPORTED_PROXY_DLLS
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        if let Ok(dll_bytes) = fs::read(&dll_path) {
+            if let Some(info) = detect_pe_hook_from_bytes(&dll_bytes) {
+                return Some(info);
+            }
+        }
+    }
+    None
 }
 
 pub fn detect_pe_hook_from_bytes(data: &[u8]) -> Option<PeHookInfo> {
@@ -558,5 +597,60 @@ label $w.dyn -text "$dynamic_var"
         assert!(set.contains("Clear Console"));
         assert!(set.contains("VMD Preferences"));
         assert!(!set.contains("$dynamic_var"));
+    }
+
+    fn make_minimal_pe64(magic: u16, imported_dlls: &[&str]) -> Vec<u8> {
+        let mut buf = vec![0u8; 0x1000];
+        buf[0..2].copy_from_slice(b"MZ");
+        buf[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        buf[0x80..0x84].copy_from_slice(b"PE\0\0");
+        // COFF: 1 section, OptionalHeader size = 0xF0
+        buf[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+        buf[0x94..0x96].copy_from_slice(&0xF0u16.to_le_bytes());
+        let opt = 0x98usize;
+        buf[opt..opt + 2].copy_from_slice(&magic.to_le_bytes());
+        // Import directory at RVA 0x400 (file offset 0x400 in identity-mapped section)
+        let imp_rva = 0x400u32;
+        buf[opt + 120..opt + 124].copy_from_slice(&imp_rva.to_le_bytes());
+        // 1 section at opt + 0xF0 covering 0x200..0x1000
+        let sec = opt + 0xF0;
+        buf[sec..sec + 6].copy_from_slice(b".rdata");
+        buf[sec + 8..sec + 12].copy_from_slice(&0xE00u32.to_le_bytes()); // vsize
+        buf[sec + 12..sec + 16].copy_from_slice(&0x200u32.to_le_bytes()); // vaddr
+        buf[sec + 16..sec + 20].copy_from_slice(&0xE00u32.to_le_bytes()); // rsize
+        buf[sec + 20..sec + 24].copy_from_slice(&0x200u32.to_le_bytes()); // rptr
+
+        let mut str_cursor = 0x600usize;
+        for (idx, dll) in imported_dlls.iter().enumerate() {
+            let desc = imp_rva as usize + idx * 20;
+            buf[desc..desc + 4].copy_from_slice(&0x500u32.to_le_bytes()); // ilt_rva
+            buf[desc + 12..desc + 16].copy_from_slice(&(str_cursor as u32).to_le_bytes());
+            let bytes = dll.as_bytes();
+            buf[str_cursor..str_cursor + bytes.len()].copy_from_slice(bytes);
+            buf[str_cursor + bytes.len()] = 0;
+            str_cursor += bytes.len() + 1;
+        }
+        buf
+    }
+
+    #[test]
+    fn pe_hook_detector_handles_direct_sibling_dll_and_x86_rejection() {
+        let dir = std::env::temp_dir().join(format!("lexipatch_pe_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+
+        // 1. x86 PE32 (0x010B) is rejected cleanly even if importing USER32/WINMM
+        let x86_path = dir.join("legacy_x86.exe");
+        fs::write(&x86_path, make_minimal_pe64(0x010B, &["USER32.dll", "WINMM.dll"])).unwrap();
+        assert!(detect_pe_hook_target(&x86_path).is_none());
+
+        // 2. Modular x64 exe without direct proxy falls back to sibling QtGui4.dll
+        let exe_path = dir.join("modular.exe");
+        let qt_path = dir.join("QtGui4.dll");
+        fs::write(&exe_path, make_minimal_pe64(0x020B, &["QtGui4.dll", "QtCore4.dll"])).unwrap();
+        fs::write(&qt_path, make_minimal_pe64(0x020B, &["USER32.dll", "WINMM.dll"])).unwrap();
+        let detected = detect_pe_hook_target(&exe_path).expect("should detect sibling DLL proxy");
+        assert_eq!(detected.proxy_dll, "winmm.dll");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

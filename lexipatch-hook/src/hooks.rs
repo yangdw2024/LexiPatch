@@ -5,9 +5,10 @@ use crate::iat::{patch_app_directory_modules, patch_main_executable, HookEntry};
 use crate::proxy::get_self_module;
 use std::cell::Cell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{HDC, HFONT};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::WindowsAndMessaging::{HMENU, MENUITEMINFOW};
 
 thread_local! {
@@ -57,6 +58,35 @@ static mut ORIG_GET_TEXT_EXTENT_POINT_32_A: usize = 0;
 static mut ORIG_GET_TEXT_EXTENT_EX_POINT_W: usize = 0;
 static mut ORIG_CREATE_FONT_A: usize = 0;
 static mut ORIG_DRAW_THEME_TEXT_EX: usize = 0;
+static mut ORIG_QT4_COREAPP_TRANSLATE: usize = 0;
+static mut ORIG_QT4_COREAPP_TRANSLATE_N: usize = 0;
+static mut ORIG_QT4_META_TR: usize = 0;
+static mut ORIG_QT4_META_TR_N: usize = 0;
+static mut ORIG_QT4_META_TR_UTF8: usize = 0;
+static mut ORIG_QT4_META_TR_UTF8_N: usize = 0;
+static mut ORIG_QT4_ABSBUTTON_SETTEXT: usize = 0;
+static mut ORIG_QT4_LABEL_SETTEXT: usize = 0;
+static mut ORIG_QT4_GROUPBOX_SETTITLE: usize = 0;
+static mut ORIG_QT4_ACTION_SETTEXT: usize = 0;
+static mut ORIG_QT4_MENU_SETTITLE: usize = 0;
+static mut ORIG_QT4_ACTION_SETTOOLTIP: usize = 0;
+static mut ORIG_QT4_WIDGET_SETTOOLTIP: usize = 0;
+static mut ORIG_QT4_TAB_SETTEXT: usize = 0;
+static mut ORIG_QT4_TAB_ADD: usize = 0;
+static mut ORIG_QT4_PUSHBUTTON_CTOR: usize = 0;
+static mut ORIG_QT4_CHECKBOX_CTOR: usize = 0;
+static mut ORIG_QT4_RADIOBUTTON_CTOR: usize = 0;
+static mut ORIG_QT4_GROUPBOX_CTOR: usize = 0;
+static mut ORIG_QT4_ACTION_CTOR: usize = 0;
+static mut ORIG_QT4_LABEL_CTOR: usize = 0;
+static mut ORIG_QT4_MENUBAR_ADDMENU: usize = 0;
+static mut ORIG_QT4_MENU_ADDMENU: usize = 0;
+static mut ORIG_QT4_MENU_ADDACTION: usize = 0;
+static mut ORIG_QT4_TOOLBAR_ADDACTION: usize = 0;
+
+static QT4_FROM_UTF8_PTR: AtomicUsize = AtomicUsize::new(0);
+static QT4_UTF16_PTR: AtomicUsize = AtomicUsize::new(0);
+static QT4_DTOR_PTR: AtomicUsize = AtomicUsize::new(0);
 
 unsafe fn build_hook_table() -> Vec<HookEntry> {
     vec![
@@ -186,12 +216,165 @@ unsafe fn build_hook_table() -> Vec<HookEntry> {
             replacement: hook_draw_theme_text_ex as *const () as usize,
             original_slot: &raw mut ORIG_DRAW_THEME_TEXT_EX,
         },
+        HookEntry {
+            dll_name: "QtCore4.dll",
+            func_name: "?translate@QCoreApplication@@SA?AVQString@@PEBD00W4Encoding@1@@Z",
+            replacement: hook_qt4_coreapp_translate as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_COREAPP_TRANSLATE,
+        },
+        HookEntry {
+            dll_name: "QtCore4.dll",
+            func_name: "?translate@QCoreApplication@@SA?AVQString@@PEBD00W4Encoding@1@H@Z",
+            replacement: hook_qt4_coreapp_translate_n as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_COREAPP_TRANSLATE_N,
+        },
+        HookEntry {
+            dll_name: "QtCore4.dll",
+            func_name: "?tr@QMetaObject@@QEBA?AVQString@@PEBD0@Z",
+            replacement: hook_qt4_meta_tr as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_META_TR,
+        },
+        HookEntry {
+            dll_name: "QtCore4.dll",
+            func_name: "?tr@QMetaObject@@QEBA?AVQString@@PEBD0H@Z",
+            replacement: hook_qt4_meta_tr_n as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_META_TR_N,
+        },
+        HookEntry {
+            dll_name: "QtCore4.dll",
+            func_name: "?trUtf8@QMetaObject@@QEBA?AVQString@@PEBD0@Z",
+            replacement: hook_qt4_meta_tr_utf8 as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_META_TR_UTF8,
+        },
+        HookEntry {
+            dll_name: "QtCore4.dll",
+            func_name: "?trUtf8@QMetaObject@@QEBA?AVQString@@PEBD0H@Z",
+            replacement: hook_qt4_meta_tr_utf8_n as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_META_TR_UTF8_N,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "?setText@QAbstractButton@@QEAAXAEBVQString@@@Z",
+            replacement: hook_qt4_absbutton_settext as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_ABSBUTTON_SETTEXT,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "?setText@QLabel@@QEAAXAEBVQString@@@Z",
+            replacement: hook_qt4_label_settext as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_LABEL_SETTEXT,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "?setTitle@QGroupBox@@QEAAXAEBVQString@@@Z",
+            replacement: hook_qt4_groupbox_settitle as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_GROUPBOX_SETTITLE,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "?setText@QAction@@QEAAXAEBVQString@@@Z",
+            replacement: hook_qt4_action_settext as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_ACTION_SETTEXT,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "?setTitle@QMenu@@QEAAXAEBVQString@@@Z",
+            replacement: hook_qt4_menu_settitle as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_MENU_SETTITLE,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "?setToolTip@QAction@@QEAAXAEBVQString@@@Z",
+            replacement: hook_qt4_action_settooltip as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_ACTION_SETTOOLTIP,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "?setToolTip@QWidget@@QEAAXAEBVQString@@@Z",
+            replacement: hook_qt4_widget_settooltip as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_WIDGET_SETTOOLTIP,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "?setTabText@QTabWidget@@QEAAXHAEBVQString@@@Z",
+            replacement: hook_qt4_tab_settext as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_TAB_SETTEXT,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "?addTab@QTabWidget@@QEAAHPEAVQWidget@@AEBVQString@@@Z",
+            replacement: hook_qt4_tab_add as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_TAB_ADD,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "??0QPushButton@@QEAA@AEBVQString@@PEAVQWidget@@@Z",
+            replacement: hook_qt4_pushbutton_ctor as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_PUSHBUTTON_CTOR,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "??0QCheckBox@@QEAA@AEBVQString@@PEAVQWidget@@@Z",
+            replacement: hook_qt4_checkbox_ctor as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_CHECKBOX_CTOR,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "??0QRadioButton@@QEAA@AEBVQString@@PEAVQWidget@@@Z",
+            replacement: hook_qt4_radiobutton_ctor as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_RADIOBUTTON_CTOR,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "??0QGroupBox@@QEAA@AEBVQString@@PEAVQWidget@@@Z",
+            replacement: hook_qt4_groupbox_ctor as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_GROUPBOX_CTOR,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "??0QAction@@QEAA@AEBVQString@@PEAVQObject@@@Z",
+            replacement: hook_qt4_action_ctor as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_ACTION_CTOR,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "??0QLabel@@QEAA@AEBVQString@@PEAVQWidget@@V?$QFlags@W4WindowType@Qt@@@@@Z",
+            replacement: hook_qt4_label_ctor as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_LABEL_CTOR,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "?addMenu@QMenuBar@@QEAAPEAVQMenu@@AEBVQString@@@Z",
+            replacement: hook_qt4_menubar_addmenu as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_MENUBAR_ADDMENU,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "?addMenu@QMenu@@QEAAPEAV1@AEBVQString@@@Z",
+            replacement: hook_qt4_menu_addmenu as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_MENU_ADDMENU,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "?addAction@QMenu@@QEAAPEAVQAction@@AEBVQString@@@Z",
+            replacement: hook_qt4_menu_addaction as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_MENU_ADDACTION,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "?addAction@QToolBar@@QEAAPEAVQAction@@AEBVQString@@@Z",
+            replacement: hook_qt4_toolbar_addaction as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_TOOLBAR_ADDACTION,
+        },
     ]
 }
 
 pub unsafe fn install_initial_hooks() {
     let hooks = build_hook_table();
     let _ = patch_main_executable(&hooks);
+    // Also patch static sibling DLLs (e.g. QtGui4.dll, scutil_gui_*.dll) immediately so
+    // modular C++/Qt apps whose main exe does not import CreateWindowExW still get hooked.
+    let _ = patch_app_directory_modules(get_self_module(), &hooks);
 }
 
 unsafe fn ensure_sub_dll_hooks() {
@@ -849,4 +1032,352 @@ unsafe extern "system" fn hook_draw_theme_text_ex(
         }
     }
     orig(h_theme, hdc, i_part_id, i_state_id, psz_text, cch_text, dw_text_flags, p_rect, p_options)
+}
+
+// ============================================================================
+// QtCore4.dll hooks (Qt 4 C++ i18n APIs: translate / tr / trUtf8)
+// ============================================================================
+
+type Qt4FromUtf8Fn =
+    unsafe extern "C" fn(ret: *mut *mut c_void, s: *const u8, size: i32) -> *mut *mut c_void;
+type Qt4Utf16Fn = unsafe extern "C" fn(this: *const *mut c_void) -> *const u16;
+type Qt4DtorFn = unsafe extern "C" fn(this: *mut *mut c_void);
+
+unsafe fn resolve_qt4_sym(cache: &AtomicUsize, symbol: &[u8]) -> Option<usize> {
+    let cached = cache.load(Ordering::Relaxed);
+    if cached != 0 {
+        return Some(cached);
+    }
+    let mod_name: [u16; 12] = [
+        b'Q' as u16, b't' as u16, b'C' as u16, b'o' as u16, b'r' as u16, b'e' as u16,
+        b'4' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+    ];
+    let hmod = GetModuleHandleW(mod_name.as_ptr());
+    if hmod.is_null() {
+        return None;
+    }
+    let addr = GetProcAddress(hmod, symbol.as_ptr())? as usize;
+    cache.store(addr, Ordering::Relaxed);
+    Some(addr)
+}
+
+unsafe fn qt4_init_from_utf8(slot: *mut *mut c_void, utf8: &str) -> bool {
+    let Some(addr) = resolve_qt4_sym(&QT4_FROM_UTF8_PTR, b"?fromUtf8@QString@@SA?AV1@PEBDH@Z\0")
+    else {
+        return false;
+    };
+    let from_utf8: Qt4FromUtf8Fn = std::mem::transmute(addr);
+    from_utf8(slot, utf8.as_ptr(), utf8.len() as i32);
+    true
+}
+
+unsafe fn with_translated_qt4_qstring<R>(
+    qstr: *const *mut c_void,
+    fallback: impl FnOnce() -> R,
+    apply: impl FnOnce(*const *mut c_void) -> R,
+) -> R {
+    if !qstr.is_null() {
+        if let Some(_g) = HookGuard::enter() {
+            if let (Some(utf16_addr), Some(dtor_addr)) = (
+                resolve_qt4_sym(&QT4_UTF16_PTR, b"?utf16@QString@@QEBAPEBGXZ\0"),
+                resolve_qt4_sym(&QT4_DTOR_PTR, b"??1QString@@QEAA@XZ\0"),
+            ) {
+                let utf16_fn: Qt4Utf16Fn = std::mem::transmute(utf16_addr);
+                let ptr = utf16_fn(qstr);
+                if let Some(text) = read_wide_z(ptr) {
+                    if let Some(tr) = global_engine().and_then(|e| e.translate(&text)) {
+                        let mut tmp: *mut c_void = std::ptr::null_mut();
+                        if qt4_init_from_utf8(&mut tmp, &tr) {
+                            let res = apply(&tmp);
+                            let dtor: Qt4DtorFn = std::mem::transmute(dtor_addr);
+                            dtor(&mut tmp);
+                            return res;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fallback()
+}
+
+unsafe fn try_qt4_tr_into_slot(
+    ret: *mut *mut c_void,
+    source_text: *const u8,
+    plural_n: Option<i32>,
+) -> bool {
+    if ret.is_null() {
+        return false;
+    }
+    let Some(_g) = HookGuard::enter() else {
+        return false;
+    };
+    let Some(text) = read_ansi_z(source_text) else {
+        return false;
+    };
+    let Some(mut tr) = global_engine().and_then(|e| e.translate(&text)) else {
+        return false;
+    };
+    if let Some(n) = plural_n {
+        if tr.contains("%n") {
+            tr = tr.replace("%n", &n.to_string());
+        }
+    }
+    qt4_init_from_utf8(ret, &tr)
+}
+
+unsafe extern "C" fn hook_qt4_coreapp_translate(
+    ret: *mut *mut c_void,
+    context: *const u8,
+    source_text: *const u8,
+    disambiguation: *const u8,
+    encoding: i32,
+) -> *mut *mut c_void {
+    type FnType = unsafe extern "C" fn(
+        *mut *mut c_void, *const u8, *const u8, *const u8, i32,
+    ) -> *mut *mut c_void;
+    if try_qt4_tr_into_slot(ret, source_text, None) {
+        return ret;
+    }
+    let orig: FnType = std::mem::transmute(ORIG_QT4_COREAPP_TRANSLATE);
+    orig(ret, context, source_text, disambiguation, encoding)
+}
+
+unsafe extern "C" fn hook_qt4_coreapp_translate_n(
+    ret: *mut *mut c_void,
+    context: *const u8,
+    source_text: *const u8,
+    disambiguation: *const u8,
+    encoding: i32,
+    n: i32,
+) -> *mut *mut c_void {
+    type FnType = unsafe extern "C" fn(
+        *mut *mut c_void, *const u8, *const u8, *const u8, i32, i32,
+    ) -> *mut *mut c_void;
+    if try_qt4_tr_into_slot(ret, source_text, Some(n)) {
+        return ret;
+    }
+    let orig: FnType = std::mem::transmute(ORIG_QT4_COREAPP_TRANSLATE_N);
+    orig(ret, context, source_text, disambiguation, encoding, n)
+}
+
+unsafe extern "C" fn hook_qt4_meta_tr(
+    this: *const c_void,
+    ret: *mut *mut c_void,
+    source_text: *const u8,
+    disambiguation: *const u8,
+) -> *mut *mut c_void {
+    type FnType = unsafe extern "C" fn(
+        *const c_void, *mut *mut c_void, *const u8, *const u8,
+    ) -> *mut *mut c_void;
+    if try_qt4_tr_into_slot(ret, source_text, None) {
+        return ret;
+    }
+    let orig: FnType = std::mem::transmute(ORIG_QT4_META_TR);
+    orig(this, ret, source_text, disambiguation)
+}
+
+unsafe extern "C" fn hook_qt4_meta_tr_n(
+    this: *const c_void,
+    ret: *mut *mut c_void,
+    source_text: *const u8,
+    disambiguation: *const u8,
+    n: i32,
+) -> *mut *mut c_void {
+    type FnType = unsafe extern "C" fn(
+        *const c_void, *mut *mut c_void, *const u8, *const u8, i32,
+    ) -> *mut *mut c_void;
+    if try_qt4_tr_into_slot(ret, source_text, Some(n)) {
+        return ret;
+    }
+    let orig: FnType = std::mem::transmute(ORIG_QT4_META_TR_N);
+    orig(this, ret, source_text, disambiguation, n)
+}
+
+unsafe extern "C" fn hook_qt4_meta_tr_utf8(
+    this: *const c_void,
+    ret: *mut *mut c_void,
+    source_text: *const u8,
+    disambiguation: *const u8,
+) -> *mut *mut c_void {
+    type FnType = unsafe extern "C" fn(
+        *const c_void, *mut *mut c_void, *const u8, *const u8,
+    ) -> *mut *mut c_void;
+    if try_qt4_tr_into_slot(ret, source_text, None) {
+        return ret;
+    }
+    let orig: FnType = std::mem::transmute(ORIG_QT4_META_TR_UTF8);
+    orig(this, ret, source_text, disambiguation)
+}
+
+unsafe extern "C" fn hook_qt4_meta_tr_utf8_n(
+    this: *const c_void,
+    ret: *mut *mut c_void,
+    source_text: *const u8,
+    disambiguation: *const u8,
+    n: i32,
+) -> *mut *mut c_void {
+    type FnType = unsafe extern "C" fn(
+        *const c_void, *mut *mut c_void, *const u8, *const u8, i32,
+    ) -> *mut *mut c_void;
+    if try_qt4_tr_into_slot(ret, source_text, Some(n)) {
+        return ret;
+    }
+    let orig: FnType = std::mem::transmute(ORIG_QT4_META_TR_UTF8_N);
+    orig(this, ret, source_text, disambiguation, n)
+}
+
+// QtGui4.dll widget setters / constructors (shared helpers)
+unsafe fn qt4_setter_void(this: *mut c_void, text: *const *mut c_void, orig_addr: usize) {
+    type FnType = unsafe extern "C" fn(*mut c_void, *const *mut c_void);
+    let orig: FnType = std::mem::transmute(orig_addr);
+    with_translated_qt4_qstring(text, || orig(this, text), |tr| orig(this, tr));
+}
+
+unsafe fn qt4_ctor_parent(
+    this: *mut c_void,
+    text: *const *mut c_void,
+    parent: *mut c_void,
+    orig_addr: usize,
+) -> *mut c_void {
+    type FnType = unsafe extern "C" fn(*mut c_void, *const *mut c_void, *mut c_void) -> *mut c_void;
+    let orig: FnType = std::mem::transmute(orig_addr);
+    with_translated_qt4_qstring(text, || orig(this, text, parent), |tr| orig(this, tr, parent))
+}
+
+unsafe fn qt4_ret_ptr_qstr(
+    this: *mut c_void,
+    text: *const *mut c_void,
+    orig_addr: usize,
+) -> *mut c_void {
+    type FnType = unsafe extern "C" fn(*mut c_void, *const *mut c_void) -> *mut c_void;
+    let orig: FnType = std::mem::transmute(orig_addr);
+    with_translated_qt4_qstring(text, || orig(this, text), |tr| orig(this, tr))
+}
+
+unsafe extern "C" fn hook_qt4_absbutton_settext(this: *mut c_void, text: *const *mut c_void) {
+    qt4_setter_void(this, text, ORIG_QT4_ABSBUTTON_SETTEXT);
+}
+unsafe extern "C" fn hook_qt4_label_settext(this: *mut c_void, text: *const *mut c_void) {
+    qt4_setter_void(this, text, ORIG_QT4_LABEL_SETTEXT);
+}
+unsafe extern "C" fn hook_qt4_groupbox_settitle(this: *mut c_void, text: *const *mut c_void) {
+    qt4_setter_void(this, text, ORIG_QT4_GROUPBOX_SETTITLE);
+}
+unsafe extern "C" fn hook_qt4_action_settext(this: *mut c_void, text: *const *mut c_void) {
+    qt4_setter_void(this, text, ORIG_QT4_ACTION_SETTEXT);
+}
+unsafe extern "C" fn hook_qt4_menu_settitle(this: *mut c_void, text: *const *mut c_void) {
+    qt4_setter_void(this, text, ORIG_QT4_MENU_SETTITLE);
+}
+unsafe extern "C" fn hook_qt4_action_settooltip(this: *mut c_void, text: *const *mut c_void) {
+    qt4_setter_void(this, text, ORIG_QT4_ACTION_SETTOOLTIP);
+}
+unsafe extern "C" fn hook_qt4_widget_settooltip(this: *mut c_void, text: *const *mut c_void) {
+    qt4_setter_void(this, text, ORIG_QT4_WIDGET_SETTOOLTIP);
+}
+
+unsafe extern "C" fn hook_qt4_tab_settext(
+    this: *mut c_void,
+    index: i32,
+    text: *const *mut c_void,
+) {
+    type FnType = unsafe extern "C" fn(*mut c_void, i32, *const *mut c_void);
+    let orig: FnType = std::mem::transmute(ORIG_QT4_TAB_SETTEXT);
+    with_translated_qt4_qstring(
+        text,
+        || orig(this, index, text),
+        |tr| orig(this, index, tr),
+    );
+}
+
+unsafe extern "C" fn hook_qt4_tab_add(
+    this: *mut c_void,
+    page: *mut c_void,
+    label: *const *mut c_void,
+) -> i32 {
+    type FnType = unsafe extern "C" fn(*mut c_void, *mut c_void, *const *mut c_void) -> i32;
+    let orig: FnType = std::mem::transmute(ORIG_QT4_TAB_ADD);
+    with_translated_qt4_qstring(
+        label,
+        || orig(this, page, label),
+        |tr| orig(this, page, tr),
+    )
+}
+
+unsafe extern "C" fn hook_qt4_pushbutton_ctor(
+    this: *mut c_void,
+    text: *const *mut c_void,
+    parent: *mut c_void,
+) -> *mut c_void {
+    qt4_ctor_parent(this, text, parent, ORIG_QT4_PUSHBUTTON_CTOR)
+}
+unsafe extern "C" fn hook_qt4_checkbox_ctor(
+    this: *mut c_void,
+    text: *const *mut c_void,
+    parent: *mut c_void,
+) -> *mut c_void {
+    qt4_ctor_parent(this, text, parent, ORIG_QT4_CHECKBOX_CTOR)
+}
+unsafe extern "C" fn hook_qt4_radiobutton_ctor(
+    this: *mut c_void,
+    text: *const *mut c_void,
+    parent: *mut c_void,
+) -> *mut c_void {
+    qt4_ctor_parent(this, text, parent, ORIG_QT4_RADIOBUTTON_CTOR)
+}
+unsafe extern "C" fn hook_qt4_groupbox_ctor(
+    this: *mut c_void,
+    text: *const *mut c_void,
+    parent: *mut c_void,
+) -> *mut c_void {
+    qt4_ctor_parent(this, text, parent, ORIG_QT4_GROUPBOX_CTOR)
+}
+unsafe extern "C" fn hook_qt4_action_ctor(
+    this: *mut c_void,
+    text: *const *mut c_void,
+    parent: *mut c_void,
+) -> *mut c_void {
+    qt4_ctor_parent(this, text, parent, ORIG_QT4_ACTION_CTOR)
+}
+
+unsafe extern "C" fn hook_qt4_label_ctor(
+    this: *mut c_void,
+    text: *const *mut c_void,
+    parent: *mut c_void,
+    flags: u32,
+) -> *mut c_void {
+    type FnType =
+        unsafe extern "C" fn(*mut c_void, *const *mut c_void, *mut c_void, u32) -> *mut c_void;
+    let orig: FnType = std::mem::transmute(ORIG_QT4_LABEL_CTOR);
+    with_translated_qt4_qstring(
+        text,
+        || orig(this, text, parent, flags),
+        |tr| orig(this, tr, parent, flags),
+    )
+}
+
+unsafe extern "C" fn hook_qt4_menubar_addmenu(
+    this: *mut c_void,
+    title: *const *mut c_void,
+) -> *mut c_void {
+    qt4_ret_ptr_qstr(this, title, ORIG_QT4_MENUBAR_ADDMENU)
+}
+unsafe extern "C" fn hook_qt4_menu_addmenu(
+    this: *mut c_void,
+    title: *const *mut c_void,
+) -> *mut c_void {
+    qt4_ret_ptr_qstr(this, title, ORIG_QT4_MENU_ADDMENU)
+}
+unsafe extern "C" fn hook_qt4_menu_addaction(
+    this: *mut c_void,
+    text: *const *mut c_void,
+) -> *mut c_void {
+    qt4_ret_ptr_qstr(this, text, ORIG_QT4_MENU_ADDACTION)
+}
+unsafe extern "C" fn hook_qt4_toolbar_addaction(
+    this: *mut c_void,
+    text: *const *mut c_void,
+) -> *mut c_void {
+    qt4_ret_ptr_qstr(this, text, ORIG_QT4_TOOLBAR_ADDACTION)
 }

@@ -91,6 +91,20 @@ impl DictEngine {
     }
 
     pub fn translate(&self, input: &str) -> Option<String> {
+        if let Some(hit) = self.lookup_only(input) {
+            return Some(hit);
+        }
+        if self.capture_enabled {
+            let trimmed = input.trim();
+            if !trimmed.is_empty() && contains_ascii_letter(trimmed) {
+                self.record_capture(trimmed);
+            }
+        }
+        None
+    }
+
+    /// Look up a translation without mutating the untranslated capture log.
+    pub fn lookup_only(&self, input: &str) -> Option<String> {
         if input.is_empty() || !contains_ascii_letter(input) {
             return None;
         }
@@ -106,10 +120,6 @@ impl DictEngine {
             if let Some(hit) = self.lookup_core(trimmed) {
                 return Some(format!("{}{}{}", &input[..lead_len], hit, &input[trail_start..]));
             }
-        }
-
-        if self.capture_enabled {
-            self.record_capture(trimmed);
         }
         None
     }
@@ -180,7 +190,7 @@ impl DictEngine {
     }
 
     fn record_capture(&self, s: &str) {
-        if s.len() < 2 || s.len() > 240 || !contains_ascii_letter(s) {
+        if s.len() < 2 || s.len() > 240 || !contains_ascii_letter(s) || contains_cjk(s) {
             return;
         }
         if s.starts_with("http://") || s.starts_with("https://") || s.contains(":\\") {
@@ -232,6 +242,10 @@ pub fn flush_global_captures() {
 
 fn contains_ascii_letter(s: &str) -> bool {
     s.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+fn contains_cjk(s: &str) -> bool {
+    s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
 }
 
 pub fn strip_mnemonic(s: &str) -> String {
