@@ -73,6 +73,7 @@ static mut ORIG_QT4_ACTION_SETTOOLTIP: usize = 0;
 static mut ORIG_QT4_WIDGET_SETTOOLTIP: usize = 0;
 static mut ORIG_QT4_TAB_SETTEXT: usize = 0;
 static mut ORIG_QT4_TAB_ADD: usize = 0;
+static mut ORIG_QT4_TAB_INSERT: usize = 0;
 static mut ORIG_QT4_PUSHBUTTON_CTOR: usize = 0;
 static mut ORIG_QT4_CHECKBOX_CTOR: usize = 0;
 static mut ORIG_QT4_RADIOBUTTON_CTOR: usize = 0;
@@ -305,6 +306,12 @@ unsafe fn build_hook_table() -> Vec<HookEntry> {
             func_name: "?addTab@QTabWidget@@QEAAHPEAVQWidget@@AEBVQString@@@Z",
             replacement: hook_qt4_tab_add as *const () as usize,
             original_slot: &raw mut ORIG_QT4_TAB_ADD,
+        },
+        HookEntry {
+            dll_name: "QtGui4.dll",
+            func_name: "?insertTab@QTabWidget@@QEAAHHPEAVQWidget@@AEBVQString@@@Z",
+            replacement: hook_qt4_tab_insert as *const () as usize,
+            original_slot: &raw mut ORIG_QT4_TAB_INSERT,
         },
         HookEntry {
             dll_name: "QtGui4.dll",
@@ -1302,6 +1309,21 @@ unsafe extern "C" fn hook_qt4_tab_add(
         label,
         || orig(this, page, label),
         |tr| orig(this, page, tr),
+    )
+}
+
+unsafe extern "C" fn hook_qt4_tab_insert(
+    this: *mut c_void,
+    index: i32,
+    page: *mut c_void,
+    label: *const *mut c_void,
+) -> i32 {
+    type FnType = unsafe extern "C" fn(*mut c_void, i32, *mut c_void, *const *mut c_void) -> i32;
+    let orig: FnType = std::mem::transmute(ORIG_QT4_TAB_INSERT);
+    with_translated_qt4_qstring(
+        label,
+        || orig(this, index, page, label),
+        |tr| orig(this, index, page, tr),
     )
 }
 
