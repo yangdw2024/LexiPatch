@@ -362,11 +362,7 @@ pub fn is_likely_ui_string(s: &str) -> bool {
     }
 
     // 4. Curated common single-word UI labels
-    if COMMON_UI_SINGLE_WORDS.contains(&clean_stem) {
-        return true;
-    }
-
-    false
+    COMMON_UI_SINGLE_WORDS.contains(&clean_stem)
 }
 
 #[cfg(test)]
