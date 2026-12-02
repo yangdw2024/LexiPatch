@@ -38,8 +38,10 @@ impl Drop for HookGuard {
 // Original function pointer storage (written once during IAT hook setup)
 static mut ORIG_CREATE_WINDOW_EX_W: usize = 0;
 static mut ORIG_SET_WINDOW_TEXT_W: usize = 0;
+static mut ORIG_SET_WINDOW_TEXT_A: usize = 0;
 static mut ORIG_APPEND_MENU_W: usize = 0;
 static mut ORIG_INSERT_MENU_W: usize = 0;
+static mut ORIG_INSERT_MENU_A: usize = 0;
 static mut ORIG_MODIFY_MENU_W: usize = 0;
 static mut ORIG_INSERT_MENU_ITEM_W: usize = 0;
 static mut ORIG_SET_MENU_ITEM_INFO_W: usize = 0;
@@ -48,8 +50,10 @@ static mut ORIG_MESSAGE_BOX_W: usize = 0;
 static mut ORIG_MESSAGE_BOX_A: usize = 0;
 static mut ORIG_SEND_MESSAGE_W: usize = 0;
 static mut ORIG_TEXT_OUT_W: usize = 0;
+static mut ORIG_TEXT_OUT_A: usize = 0;
 static mut ORIG_EXT_TEXT_OUT_W: usize = 0;
 static mut ORIG_GET_TEXT_EXTENT_POINT_32_W: usize = 0;
+static mut ORIG_GET_TEXT_EXTENT_POINT_32_A: usize = 0;
 static mut ORIG_GET_TEXT_EXTENT_EX_POINT_W: usize = 0;
 static mut ORIG_CREATE_FONT_A: usize = 0;
 static mut ORIG_DRAW_THEME_TEXT_EX: usize = 0;
@@ -70,6 +74,12 @@ unsafe fn build_hook_table() -> Vec<HookEntry> {
         },
         HookEntry {
             dll_name: "USER32.dll",
+            func_name: "SetWindowTextA",
+            replacement: hook_set_window_text_a as *const () as usize,
+            original_slot: &raw mut ORIG_SET_WINDOW_TEXT_A,
+        },
+        HookEntry {
+            dll_name: "USER32.dll",
             func_name: "AppendMenuW",
             replacement: hook_append_menu_w as *const () as usize,
             original_slot: &raw mut ORIG_APPEND_MENU_W,
@@ -79,6 +89,12 @@ unsafe fn build_hook_table() -> Vec<HookEntry> {
             func_name: "InsertMenuW",
             replacement: hook_insert_menu_w as *const () as usize,
             original_slot: &raw mut ORIG_INSERT_MENU_W,
+        },
+        HookEntry {
+            dll_name: "USER32.dll",
+            func_name: "InsertMenuA",
+            replacement: hook_insert_menu_a as *const () as usize,
+            original_slot: &raw mut ORIG_INSERT_MENU_A,
         },
         HookEntry {
             dll_name: "USER32.dll",
@@ -130,6 +146,12 @@ unsafe fn build_hook_table() -> Vec<HookEntry> {
         },
         HookEntry {
             dll_name: "GDI32.dll",
+            func_name: "TextOutA",
+            replacement: hook_text_out_a as *const () as usize,
+            original_slot: &raw mut ORIG_TEXT_OUT_A,
+        },
+        HookEntry {
+            dll_name: "GDI32.dll",
             func_name: "ExtTextOutW",
             replacement: hook_ext_text_out_w as *const () as usize,
             original_slot: &raw mut ORIG_EXT_TEXT_OUT_W,
@@ -139,6 +161,12 @@ unsafe fn build_hook_table() -> Vec<HookEntry> {
             func_name: "GetTextExtentPoint32W",
             replacement: hook_get_text_extent_point_32_w as *const () as usize,
             original_slot: &raw mut ORIG_GET_TEXT_EXTENT_POINT_32_W,
+        },
+        HookEntry {
+            dll_name: "GDI32.dll",
+            func_name: "GetTextExtentPoint32A",
+            replacement: hook_get_text_extent_point_32_a as *const () as usize,
+            original_slot: &raw mut ORIG_GET_TEXT_EXTENT_POINT_32_A,
         },
         HookEntry {
             dll_name: "GDI32.dll",
@@ -214,6 +242,26 @@ fn translate_to_wide(s: &str) -> Option<Vec<u16>> {
     Some(tr.encode_utf16().collect())
 }
 
+unsafe fn read_ansi_z(ptr: *const u8) -> Option<String> {
+    if (ptr as usize) < 0x10000 {
+        return None;
+    }
+    let slice = std::ffi::CStr::from_ptr(ptr as *const i8).to_bytes();
+    if slice.is_empty() || slice.len() > 8192 {
+        return None;
+    }
+    std::str::from_utf8(slice).ok().map(|s| s.to_string())
+}
+
+unsafe fn read_ansi_n(ptr: *const u8, n: i32) -> Option<String> {
+    if (ptr as usize) < 0x10000 || n <= 0 {
+        return None;
+    }
+    let len = (n as usize).min(8192);
+    let slice = std::slice::from_raw_parts(ptr, len);
+    std::str::from_utf8(slice).ok().map(|s| s.to_string())
+}
+
 // ============================================================================
 // USER32.dll hooks
 // ============================================================================
@@ -266,6 +314,23 @@ unsafe extern "system" fn hook_set_window_text_w(hwnd: HWND, lp_string: *const u
     orig(hwnd, lp_string)
 }
 
+unsafe extern "system" fn hook_set_window_text_a(hwnd: HWND, lp_string: *const u8) -> BOOL {
+    type FnType = unsafe extern "system" fn(HWND, *const u8) -> BOOL;
+    let orig: FnType = std::mem::transmute(ORIG_SET_WINDOW_TEXT_A);
+    if let Some(_g) = HookGuard::enter() {
+        if ORIG_SET_WINDOW_TEXT_W != 0 {
+            if let Some(text) = read_ansi_z(lp_string) {
+                if let Some(buf) = translate_to_wide_z(&text) {
+                    type FnW = unsafe extern "system" fn(HWND, *const u16) -> BOOL;
+                    let orig_w: FnW = std::mem::transmute(ORIG_SET_WINDOW_TEXT_W);
+                    return orig_w(hwnd, buf.as_ptr());
+                }
+            }
+        }
+    }
+    orig(hwnd, lp_string)
+}
+
 const MF_NON_STRING_MASK: u32 = 0x0004 | 0x0100 | 0x0800; // MF_BITMAP | MF_OWNERDRAW | MF_SEPARATOR
 
 unsafe extern "system" fn hook_append_menu_w(
@@ -302,6 +367,29 @@ unsafe extern "system" fn hook_insert_menu_w(
             if let Some(text) = read_wide_z(lp_new_item) {
                 if let Some(buf) = translate_to_wide_z(&text) {
                     return orig(h_menu, u_position, u_flags, u_id_new_item, buf.as_ptr());
+                }
+            }
+        }
+    }
+    orig(h_menu, u_position, u_flags, u_id_new_item, lp_new_item)
+}
+
+unsafe extern "system" fn hook_insert_menu_a(
+    h_menu: HMENU,
+    u_position: u32,
+    u_flags: u32,
+    u_id_new_item: usize,
+    lp_new_item: *const u8,
+) -> BOOL {
+    type FnType = unsafe extern "system" fn(HMENU, u32, u32, usize, *const u8) -> BOOL;
+    let orig: FnType = std::mem::transmute(ORIG_INSERT_MENU_A);
+    if let Some(_g) = HookGuard::enter() {
+        if (u_flags & MF_NON_STRING_MASK) == 0 && ORIG_INSERT_MENU_W != 0 {
+            if let Some(text) = read_ansi_z(lp_new_item) {
+                if let Some(buf) = translate_to_wide_z(&text) {
+                    type FnW = unsafe extern "system" fn(HMENU, u32, u32, usize, *const u16) -> BOOL;
+                    let orig_w: FnW = std::mem::transmute(ORIG_INSERT_MENU_W);
+                    return orig_w(h_menu, u_position, u_flags, u_id_new_item, buf.as_ptr());
                 }
             }
         }
@@ -585,6 +673,29 @@ unsafe extern "system" fn hook_text_out_w(
     orig(hdc, x, y, lp_string, c)
 }
 
+unsafe extern "system" fn hook_text_out_a(
+    hdc: HDC,
+    x: i32,
+    y: i32,
+    lp_string: *const u8,
+    c: i32,
+) -> BOOL {
+    type FnType = unsafe extern "system" fn(HDC, i32, i32, *const u8, i32) -> BOOL;
+    let orig: FnType = std::mem::transmute(ORIG_TEXT_OUT_A);
+    if let Some(_g) = HookGuard::enter() {
+        if c > 0 && ORIG_TEXT_OUT_W != 0 {
+            if let Some(text) = read_ansi_n(lp_string, c) {
+                if let Some(buf) = translate_to_wide(&text) {
+                    type FnW = unsafe extern "system" fn(HDC, i32, i32, *const u16, i32) -> BOOL;
+                    let orig_w: FnW = std::mem::transmute(ORIG_TEXT_OUT_W);
+                    return orig_w(hdc, x, y, buf.as_ptr(), buf.len() as i32);
+                }
+            }
+        }
+    }
+    orig(hdc, x, y, lp_string, c)
+}
+
 unsafe extern "system" fn hook_ext_text_out_w(
     hdc: HDC,
     x: i32,
@@ -626,6 +737,28 @@ unsafe extern "system" fn hook_get_text_extent_point_32_w(
             if let Some(text) = read_wide_n(lp_string, c) {
                 if let Some(buf) = translate_to_wide(&text) {
                     return orig(hdc, buf.as_ptr(), buf.len() as i32, psizl);
+                }
+            }
+        }
+    }
+    orig(hdc, lp_string, c, psizl)
+}
+
+unsafe extern "system" fn hook_get_text_extent_point_32_a(
+    hdc: HDC,
+    lp_string: *const u8,
+    c: i32,
+    psizl: *mut SIZE,
+) -> BOOL {
+    type FnType = unsafe extern "system" fn(HDC, *const u8, i32, *mut SIZE) -> BOOL;
+    let orig: FnType = std::mem::transmute(ORIG_GET_TEXT_EXTENT_POINT_32_A);
+    if let Some(_g) = HookGuard::enter() {
+        if c > 0 && ORIG_GET_TEXT_EXTENT_POINT_32_W != 0 {
+            if let Some(text) = read_ansi_n(lp_string, c) {
+                if let Some(buf) = translate_to_wide(&text) {
+                    type FnW = unsafe extern "system" fn(HDC, *const u16, i32, *mut SIZE) -> BOOL;
+                    let orig_w: FnW = std::mem::transmute(ORIG_GET_TEXT_EXTENT_POINT_32_W);
+                    return orig_w(hdc, buf.as_ptr(), buf.len() as i32, psizl);
                 }
             }
         }

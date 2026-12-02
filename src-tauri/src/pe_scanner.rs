@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+use walkdir::WalkDir;
 
 #[derive(Debug, Clone)]
 pub struct PeHookInfo {
@@ -34,6 +35,9 @@ const COMMON_UI_SINGLE_WORDS: &[&str] = &[
     "Categories", "Names", "Load", "Browse", "Background", "Projection", "Cutoff", "Lighting",
     "Sections", "Outline", "Mirror", "Clip", "Light", "Lights", "Axes", "Stage", "Stereo",
     "Quality", "Position", "Rotation", "Angle", "Distance", "Depth", "Near", "Far", "Screen",
+    "Modeling", "Analysis", "Data", "Simulation", "Visualization", "Backbone", "Trace", "Tube",
+    "Beads", "Residue", "ResID", "ColorID", "Chain", "Charge", "Beta", "Occupancy", "Timestep",
+    "Console", "History", "Interp", "Prefs", "Average", "Align", "Category", "Custom", "Behind",
 ];
 
 struct PeSection {
@@ -184,7 +188,7 @@ pub fn extract_pe_ui_strings(exe_path: &Path) -> Result<Vec<String>, String> {
         }
     }
 
-    // 2. Static extraction from .rdata / .data
+    // 2. Static extraction from .rdata
     if let Some((_, sections)) = parse_pe64_sections(&data) {
         for sec in &sections {
             if sec.name == ".rdata" || sec.name == "_RDATA" {
@@ -199,7 +203,141 @@ pub fn extract_pe_ui_strings(exe_path: &Path) -> Result<Vec<String>, String> {
         }
     }
 
+    // 3. Extract UI strings from sibling Tcl/Tk scripts (e.g. VMD plugins & Extensions menus)
+    if let Some(parent) = exe_path.parent() {
+        extract_tcl_dir_ui_strings(parent, &mut set);
+    }
+
     Ok(set.into_iter().collect())
+}
+
+fn extract_tcl_dir_ui_strings(root: &Path, out: &mut BTreeSet<String>) {
+    let mut visited_files = 0usize;
+    let walker = WalkDir::new(root)
+        .max_depth(7)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() > 0 && e.file_type().is_dir() {
+                if let Some(name) = e.file_name().to_str() {
+                    return !name.eq_ignore_ascii_case(".transcore_backup");
+                }
+            }
+            true
+        });
+
+    for entry in walker.flatten() {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let is_tcl = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("tcl"));
+        if !is_tcl {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            if meta.len() > 512 * 1024 {
+                continue;
+            }
+        }
+        visited_files += 1;
+        if visited_files > 800 {
+            break;
+        }
+        if let Ok(content) = fs::read_to_string(path) {
+            extract_tcl_content_ui_strings(&content, out);
+        }
+    }
+}
+
+pub fn extract_tcl_content_ui_strings(content: &str, out: &mut BTreeSet<String>) {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        // vmd_install_extension <pkg> <cb> "Category/Plugin Name"
+        if let Some(idx) = trimmed.find("vmd_install_extension") {
+            let rest = &trimmed[idx + "vmd_install_extension".len()..];
+            if let Some(quoted) = extract_first_quoted(rest) {
+                for seg in quoted.split('/') {
+                    let s = seg.trim();
+                    if is_clean_tcl_ui_string(s) {
+                        out.insert(s.to_string());
+                    }
+                }
+            }
+        }
+        // Tcl/Tk UI flags: -text "...", -label "...", -title "..."
+        for flag in ["-text \"", "-label \"", "-title \""] {
+            let mut search_from = 0usize;
+            while let Some(pos) = trimmed[search_from..].find(flag) {
+                let start = search_from + pos + flag.len();
+                if let Some(end_rel) = find_unescaped_quote(&trimmed[start..]) {
+                    let val = trimmed[start..start + end_rel].trim();
+                    if is_clean_tcl_ui_string(val) {
+                        out.insert(val.to_string());
+                    }
+                    search_from = start + end_rel + 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        // wm title $w "..."
+        if let Some(idx) = trimmed.find("wm title ") {
+            if let Some(quoted) = extract_first_quoted(&trimmed[idx + "wm title ".len()..]) {
+                let s = quoted.trim();
+                if is_clean_tcl_ui_string(s) {
+                    out.insert(s.to_string());
+                }
+            }
+        }
+    }
+}
+
+fn extract_first_quoted(s: &str) -> Option<&str> {
+    let q1 = s.find('"')?;
+    let rest = &s[q1 + 1..];
+    let q2 = find_unescaped_quote(rest)?;
+    Some(&rest[..q2])
+}
+
+fn find_unescaped_quote(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_clean_tcl_ui_string(s: &str) -> bool {
+    if s.len() < 2 || s.len() > 96 {
+        return false;
+    }
+    if !s.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    if s.bytes()
+        .any(|b| matches!(b, b'$' | b'[' | b']' | b'{' | b'}' | b'\\' | b';'))
+    {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.contains("::") || lower.contains(".tcl") || lower.contains("http://") || lower.contains("https://") {
+        return false;
+    }
+    true
 }
 
 fn extract_ascii_ui_strings(slice: &[u8], out: &mut BTreeSet<String>) {
@@ -361,7 +499,23 @@ pub fn is_likely_ui_string(s: &str) -> bool {
         }
     }
 
-    // 4. Curated common single-word UI labels
+    // 4. CamelCase UI labels (e.g. "NewCartoon", "BlownGlass", "BrushedMetal", "OutlineWidth")
+    if (4..=28).contains(&clean_stem.len())
+        && !clean_stem.contains(' ')
+        && clean_stem.chars().all(|c| c.is_ascii_alphanumeric())
+        && clean_stem.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+    {
+        let upper = clean_stem.chars().filter(|c| c.is_ascii_uppercase()).count();
+        let lower = clean_stem.chars().filter(|c| c.is_ascii_lowercase()).count();
+        let bad_prefix = ["Wx", "Fl", "Gl", "Wgl", "Tcl", "Tk", "Win32", "Create", "Destroy", "Register", "Dispatch", "Get", "Set"]
+            .iter()
+            .any(|p| clean_stem.starts_with(p));
+        if upper >= 2 && lower >= 2 && !bad_prefix {
+            return true;
+        }
+    }
+
+    // 5. Curated common single-word UI labels
     COMMON_UI_SINGLE_WORDS.contains(&clean_stem)
 }
 
@@ -378,6 +532,9 @@ mod tests {
         assert!(is_likely_ui_string("Apply Changes Automatically"));
         assert!(is_likely_ui_string("Ball-and-stick"));
         assert!(is_likely_ui_string("Molecule"));
+        assert!(is_likely_ui_string("NewCartoon"));
+        assert!(is_likely_ui_string("BlownGlass"));
+        assert!(is_likely_ui_string("Modeling"));
 
         assert!(!is_likely_ui_string(".?AVwxWindow@@"));
         assert!(!is_likely_ui_string("USER32.dll"));
@@ -385,5 +542,24 @@ mod tests {
         assert!(!is_likely_ui_string("some_internal_func"));
         assert!(!is_likely_ui_string("https://example.com"));
         assert!(!is_likely_ui_string("C:\\Windows\\System32"));
+    }
+
+    #[test]
+    fn tcl_extractor_reads_vmd_extensions_and_tk_labels() {
+        let script = r#"
+vmd_install_extension rmsdtt rmsdtt_tk_cb "Analysis/RMSD Trajectory Tool"
+button $w.ok -text "Calculate RMSD"
+$m add command -label "Clear Console"
+wm title $w "VMD Preferences"
+label $w.dyn -text "$dynamic_var"
+"#;
+        let mut set = BTreeSet::new();
+        extract_tcl_content_ui_strings(script, &mut set);
+        assert!(set.contains("Analysis"));
+        assert!(set.contains("RMSD Trajectory Tool"));
+        assert!(set.contains("Calculate RMSD"));
+        assert!(set.contains("Clear Console"));
+        assert!(set.contains("VMD Preferences"));
+        assert!(!set.contains("$dynamic_var"));
     }
 }
