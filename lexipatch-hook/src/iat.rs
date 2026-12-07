@@ -30,7 +30,25 @@ pub struct HookEntry {
     pub original_slot: *mut usize,
 }
 
-/// Patches matching IAT entries in a single loaded PE64 module.
+#[cfg(target_pointer_width = "64")]
+const EXPECTED_OPT_MAGIC: u16 = 0x020B; // PE32+
+#[cfg(target_pointer_width = "64")]
+const IMPORT_DIR_OFFSET: usize = 120; // OptionalHeader64 DataDirectory[1]
+#[cfg(target_pointer_width = "64")]
+type ThunkWord = u64;
+#[cfg(target_pointer_width = "64")]
+const ORDINAL_FLAG: u64 = 1u64 << 63;
+
+#[cfg(target_pointer_width = "32")]
+const EXPECTED_OPT_MAGIC: u16 = 0x010B; // PE32
+#[cfg(target_pointer_width = "32")]
+const IMPORT_DIR_OFFSET: usize = 104; // OptionalHeader32 DataDirectory[1]
+#[cfg(target_pointer_width = "32")]
+type ThunkWord = u32;
+#[cfg(target_pointer_width = "32")]
+const ORDINAL_FLAG: u32 = 1u32 << 31;
+
+/// Patches matching IAT entries in a single loaded PE module matching the current pointer width.
 /// Safety: caller must ensure `module` is a valid loaded PE image handle.
 pub unsafe fn patch_module_iat(module: HMODULE, hooks: &[HookEntry]) -> usize {
     if module.is_null() {
@@ -48,13 +66,11 @@ pub unsafe fn patch_module_iat(module: HMODULE, hooks: &[HookEntry]) -> usize {
     }
     let opt_base = nt_base + 24;
     let opt_magic = *(opt_base as *const u16);
-    if opt_magic != 0x020B {
-        // Only PE32+ (x64)
+    if opt_magic != EXPECTED_OPT_MAGIC {
         return 0;
     }
-    // OptionalHeader64 DataDirectory[1] (IMAGE_DIRECTORY_ENTRY_IMPORT) is at offset 112 + 8 = 120
-    let import_rva = *((opt_base + 120) as *const u32);
-    let import_size = *((opt_base + 124) as *const u32);
+    let import_rva = *((opt_base + IMPORT_DIR_OFFSET) as *const u32);
+    let import_size = *((opt_base + IMPORT_DIR_OFFSET + 4) as *const u32);
     if import_rva == 0 || import_size == 0 {
         return 0;
     }
@@ -74,14 +90,14 @@ pub unsafe fn patch_module_iat(module: HMODULE, hooks: &[HookEntry]) -> usize {
                     desc.original_first_thunk
                 } else {
                     desc.first_thunk
-                } as usize) as *const u64;
+                } as usize) as *const ThunkWord;
             let mut iat_ptr = (base + desc.first_thunk as usize) as *mut usize;
 
             while *ilt_ptr != 0 && *iat_ptr != 0 {
                 let thunk = *ilt_ptr;
                 // Skip ordinal imports (high bit set)
-                if (thunk & (1u64 << 63)) == 0 {
-                    let name_ptr = (base + thunk as usize + 2) as *const i8;
+                if (thunk & ORDINAL_FLAG) == 0 {
+                    let name_ptr = (base + (thunk as usize) + 2) as *const i8;
                     if let Ok(fn_name) = CStr::from_ptr(name_ptr).to_str() {
                         for h in hooks {
                             if dll_str.eq_ignore_ascii_case(h.dll_name) && fn_name == h.func_name {

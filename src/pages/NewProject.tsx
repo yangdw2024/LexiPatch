@@ -4,6 +4,8 @@ import { api } from "@/lib/tauri";
 import type { ScannedFileInfo } from "@/types";
 import { FolderSearch, FilePlus2, CheckSquare, Square, Loader2 } from "lucide-react";
 
+const scannedItemKey = (f: ScannedFileInfo) => `${f.format}::${f.relPath}::${f.absPath}`;
+
 export default function NewProject() {
   const navigate = useNavigate();
   const [name, setName] = useState("");
@@ -34,7 +36,7 @@ export default function NewProject() {
     try {
       const files = await api.scanDirectory(dir);
       setScanned(files);
-      setSelected(new Set(files.filter((f) => f.status === "translatable" && f.previewUnitCount > 0).map((f) => f.absPath)));
+      setSelected(new Set(files.filter((f) => f.status === "translatable" && f.previewUnitCount > 0).map(scannedItemKey)));
     } catch (e) {
       setError(String(e));
     } finally {
@@ -60,22 +62,22 @@ export default function NewProject() {
       };
     });
     setScanned((prev) => {
-      const map = new Map(prev.map((x) => [x.absPath, x]));
-      for (const it of items) map.set(it.absPath, it);
+      const map = new Map(prev.map((x) => [scannedItemKey(x), x]));
+      for (const it of items) map.set(scannedItemKey(it), it);
       return Array.from(map.values());
     });
     setSelected((prev) => {
       const next = new Set(prev);
-      for (const it of items) next.add(it.absPath);
+      for (const it of items) next.add(scannedItemKey(it));
       return next;
     });
   };
 
-  const toggleSelect = (absPath: string) => {
+  const toggleSelect = (itemKey: string) => {
     setSelected((prev) => {
       const next = new Set(prev);
-      if (next.has(absPath)) next.delete(absPath);
-      else next.add(absPath);
+      if (next.has(itemKey)) next.delete(itemKey);
+      else next.add(itemKey);
       return next;
     });
   };
@@ -86,7 +88,7 @@ export default function NewProject() {
       return;
     }
     const chosenFiles = scanned.filter(
-      (f) => selected.has(f.absPath) && f.status !== "empty" && f.status !== "invalid"
+      (f) => selected.has(scannedItemKey(f)) && f.status !== "empty" && f.status !== "invalid"
     );
     if (chosenFiles.length === 0) {
       setError("请至少扫描或选择一个可翻译的资源文件");
@@ -115,7 +117,11 @@ export default function NewProject() {
         chosenFiles.map((f) => ({
           absPath: f.absPath,
           relPath: f.relPath,
-          targetRelPath: f.relPath,
+          targetRelPath:
+            f.format === "pe_hook" || f.format === "pe_rsrc" || f.format === "electron_asar"
+              ? undefined
+              : f.relPath,
+          format: f.status === "unknown" && f.format === "exe" ? "pe_hook" : f.format,
         }))
       );
 
@@ -208,7 +214,7 @@ export default function NewProject() {
           <div>
             <h2 className="text-sm font-medium text-slate-200">导入待汉化资源文件</h2>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              支持 JSON / ARB / YAML / TOML / Properties / INI / PO / XML / RESX / Qt .ts / Windows x64 原生程序 (.exe)
+              支持 JSON / ARB / YAML / TOML / Properties / INI / PO / XML / RESX / Qt .ts / HTML / Windows x86 &amp; x64 (.exe Hook / .rsrc) / Electron (.asar)
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -239,12 +245,13 @@ export default function NewProject() {
         {scanned.length > 0 && (
           <div className="max-h-64 overflow-auto border border-slate-800 rounded-md divide-y divide-slate-800/70">
             {scanned.map((f) => {
-              const checked = selected.has(f.absPath);
+              const key = scannedItemKey(f);
+              const checked = selected.has(key);
               const selectable = f.status === "translatable" || f.status === "unknown";
               return (
                 <div
-                  key={f.absPath}
-                  onClick={() => selectable && toggleSelect(f.absPath)}
+                  key={key}
+                  onClick={() => selectable && toggleSelect(key)}
                   title={f.error || undefined}
                   className={`px-3 py-2 flex items-center justify-between text-xs ${selectable ? "hover:bg-slate-800/40 cursor-pointer" : "opacity-70 cursor-not-allowed"}`}
                 >
@@ -257,6 +264,14 @@ export default function NewProject() {
                     <span className="font-mono text-slate-200 truncate">{f.relPath}</span>
                   </div>
                   <div className="flex items-center gap-3 shrink-0 text-[11px] text-slate-400 font-mono">
+                    {f.status === "translatable" && f.error && (
+                      <span
+                        title={f.error}
+                        className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300"
+                      >
+                        提示
+                      </span>
+                    )}
                     <span className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 uppercase">
                       {f.format}
                     </span>

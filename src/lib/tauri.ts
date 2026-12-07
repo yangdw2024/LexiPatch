@@ -28,7 +28,7 @@ export const api = {
       filters: [
         {
           name: "软件资源文件",
-          extensions: ["json", "arb", "yaml", "yml", "toml", "properties", "ini", "cfg", "conf", "po", "pot", "xml", "resx", "ts", "exe"],
+          extensions: ["json", "arb", "yaml", "yml", "toml", "properties", "ini", "cfg", "conf", "po", "pot", "xml", "resx", "ts", "html", "htm", "exe"],
         },
         { name: "所有文件", extensions: ["*"] },
       ],

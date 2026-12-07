@@ -27,6 +27,10 @@ pub fn scan_directory(root_dir: &str) -> Result<Vec<ScannedFileInfo>, String> {
     let walker = WalkDir::new(root).into_iter().filter_entry(|e| {
         if e.depth() > 0 && e.file_type().is_dir() {
             if let Some(name) = e.file_name().to_str() {
+                let lower = name.to_ascii_lowercase();
+                if lower.ends_with(".asar.unpacked") {
+                    return false;
+                }
                 return !SKIP_DIRS.iter().any(|s| s.eq_ignore_ascii_case(name));
             }
         }
@@ -50,14 +54,32 @@ pub fn scan_directory(root_dir: &str) -> Result<Vec<ScannedFileInfo>, String> {
             && !lower_name.contains("汉化补丁")
         {
             if let Ok(meta) = entry.metadata() {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if let Ok(doc) = crate::rsrc_editor::extract_rsrc_document(path) {
+                    if !doc.items.is_empty() {
+                        let warning = if doc.has_authenticode {
+                            Some("原程序含 Authenticode 数字签名，修改 .rsrc 将使原签名失效（补丁器会自动备份原版并支持一键还原）".to_string())
+                        } else {
+                            None
+                        };
+                        results.push(ScannedFileInfo {
+                            abs_path: path.to_string_lossy().to_string(),
+                            rel_path: rel.clone(),
+                            format: "pe_rsrc".to_string(),
+                            size_bytes: meta.len(),
+                            preview_unit_count: doc.items.len(),
+                            status: "translatable".to_string(),
+                            error: warning,
+                        });
+                    }
+                }
                 if detect_pe_hook_target(path).is_some() {
                     let count = extract_pe_ui_strings(path).map(|v| v.len()).unwrap_or(0);
                     if count > 0 {
-                        let rel = path
-                            .strip_prefix(root)
-                            .unwrap_or(path)
-                            .to_string_lossy()
-                            .replace('\\', "/");
                         results.push(ScannedFileInfo {
                             abs_path: path.to_string_lossy().to_string(),
                             rel_path: rel,
@@ -67,6 +89,16 @@ pub fn scan_directory(root_dir: &str) -> Result<Vec<ScannedFileInfo>, String> {
                             status: "translatable".to_string(),
                             error: None,
                         });
+                    }
+                }
+            }
+            continue;
+        }
+        if lower_name.ends_with(".asar") {
+            if let Ok(meta) = entry.metadata() {
+                if meta.len() <= 512 * 1024 * 1024 {
+                    if let Ok(asar_entries) = crate::asar::scan_asar_entries(root, path) {
+                        results.extend(asar_entries);
                     }
                 }
             }
@@ -115,7 +147,7 @@ pub fn scan_directory(root_dir: &str) -> Result<Vec<ScannedFileInfo>, String> {
         });
     }
 
-    results.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    results.sort_by(|a, b| a.rel_path.cmp(&b.rel_path).then_with(|| a.format.cmp(&b.format)));
     Ok(results)
 }
 

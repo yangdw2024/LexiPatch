@@ -25,22 +25,32 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
+          targets: i686-pc-windows-msvc
           components: clippy
 
       - uses: ilammy/msvc-dev-cmd@v1
-
-      - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          arch: x86
 
-      - name: Build patcher-stub and runtime hook DLL for Tauri resources
+      - name: Build and lint x86 runtime hook DLL
+        run: |
+          cargo clippy -p lexipatch-hook --all-targets --target i686-pc-windows-msvc -- -D warnings
+          cargo build --release -p lexipatch-hook --target i686-pc-windows-msvc
+          New-Item -ItemType Directory -Force -Path src-tauri/resources | Out-Null
+          Copy-Item target/i686-pc-windows-msvc/release/lexipatch_hook.dll src-tauri/resources/lexipatch_hook_x86.dll -Force
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+
+      - name: Build patcher-stub and x64 runtime hook DLL for Tauri resources
         run: |
           cargo build --release -p transcore-patcher -p lexipatch-hook
           New-Item -ItemType Directory -Force -Path src-tauri/resources | Out-Null
           Copy-Item target/release/transcore-patcher.exe src-tauri/resources/patcher-stub.exe -Force
           Copy-Item target/release/lexipatch_hook.dll src-tauri/resources/lexipatch_hook.dll -Force
 
-      - name: Run Rust workspace tests (unit + 10-format roundtrip + patcher safety)
+      - name: Run Rust workspace tests (unit + 12-format roundtrip + patcher safety + ASAR/PE)
         run: cargo test --workspace
 
       - name: Run Rust clippy
@@ -52,6 +62,10 @@ jobs:
           pnpm check
           pnpm lint
           pnpm build
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Run Python CLI tests
         run: |

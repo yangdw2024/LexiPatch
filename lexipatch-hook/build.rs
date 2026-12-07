@@ -218,7 +218,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
-    if target_os != "windows" || target_arch != "x86_64" {
+    if target_os != "windows" || (target_arch != "x86_64" && target_arch != "x86") {
         return;
     }
 
@@ -236,11 +236,28 @@ fn main() {
     code.push_str("];\n\n");
 
     code.push_str("core::arch::global_asm!(\n");
+    if target_arch == "x86_64" {
+        emit_x64_stubs(&mut code);
+    } else {
+        emit_x86_stubs(&mut code);
+    }
+    code.push_str(");\n");
+
+    fs::write(out_dir.join("proxy_exports.rs"), code).expect("failed to write proxy_exports.rs");
+
+    for name in EXPORTS {
+        if *name == "DllInitialize" {
+            println!("cargo:rustc-cdylib-link-arg=/EXPORT:{name},PRIVATE");
+        } else {
+            println!("cargo:rustc-cdylib-link-arg=/EXPORT:{name}");
+        }
+    }
+}
+
+fn emit_x64_stubs(code: &mut String) {
     for (idx, name) in EXPORTS.iter().enumerate() {
         let offset = idx * 8;
-        code.push_str(&format!(
-            "    \".globl {name}\",\n"
-        ));
+        code.push_str(&format!("    \".globl {name}\",\n"));
         code.push_str(&format!("    \"{name}:\",\n"));
         code.push_str("    \"lea rax, [rip + LEXIPATCH_PROXY_SLOTS]\",\n");
         if offset == 0 {
@@ -279,15 +296,32 @@ fn main() {
         code.push_str("    \"xor eax, eax\",\n");
         code.push_str("    \"ret\",\n");
     }
-    code.push_str(");\n");
+}
 
-    fs::write(out_dir.join("proxy_exports.rs"), code).expect("failed to write proxy_exports.rs");
-
-    for name in EXPORTS {
-        if *name == "DllInitialize" {
-            println!("cargo:rustc-cdylib-link-arg=/EXPORT:{name},PRIVATE");
-        } else {
-            println!("cargo:rustc-cdylib-link-arg=/EXPORT:{name}");
-        }
+fn emit_x86_stubs(code: &mut String) {
+    for (idx, name) in EXPORTS.iter().enumerate() {
+        let offset = idx * 4;
+        code.push_str(&format!("    \".globl _{name}\",\n"));
+        code.push_str(&format!("    \"_{name}:\",\n"));
+        code.push_str(&format!(
+            "    \"mov eax, dword ptr [_LEXIPATCH_PROXY_SLOTS + {offset}]\",\n"
+        ));
+        code.push_str("    \"test eax, eax\",\n");
+        code.push_str(&format!("    \"jz .L_slow_{idx}\",\n"));
+        code.push_str("    \"jmp eax\",\n");
+        code.push_str(&format!("    \".L_slow_{idx}:\",\n"));
+        code.push_str("    \"push ecx\",\n");
+        code.push_str("    \"push edx\",\n");
+        code.push_str(&format!("    \"push {idx}\",\n"));
+        code.push_str("    \"call _lexipatch_resolve_export\",\n");
+        code.push_str("    \"add esp, 4\",\n");
+        code.push_str("    \"pop edx\",\n");
+        code.push_str("    \"pop ecx\",\n");
+        code.push_str("    \"test eax, eax\",\n");
+        code.push_str(&format!("    \"jz .L_null_{idx}\",\n"));
+        code.push_str("    \"jmp eax\",\n");
+        code.push_str(&format!("    \".L_null_{idx}:\",\n"));
+        code.push_str("    \"xor eax, eax\",\n");
+        code.push_str("    \"ret\",\n");
     }
 }

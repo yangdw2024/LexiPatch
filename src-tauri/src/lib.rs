@@ -1,3 +1,4 @@
+pub mod asar;
 pub mod commands;
 pub mod db;
 pub mod llm;
@@ -6,6 +7,7 @@ pub mod packager;
 pub mod parsers;
 pub mod pe_scanner;
 pub mod qa;
+pub mod rsrc_editor;
 pub mod scanner;
 
 use tauri::Manager;

@@ -7,6 +7,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Globalization::{MultiByteToWideChar, WideCharToMultiByte};
 use windows_sys::Win32::Graphics::Gdi::{HDC, HFONT};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::WindowsAndMessaging::{HMENU, MENUITEMINFOW};
@@ -17,9 +18,9 @@ thread_local! {
 
 static PATCHED_SUB_DLLS: AtomicBool = AtomicBool::new(false);
 
-struct HookGuard;
+pub(crate) struct HookGuard;
 impl HookGuard {
-    fn enter() -> Option<Self> {
+    pub(crate) fn enter() -> Option<Self> {
         IN_HOOK.with(|flag| {
             if flag.get() {
                 None
@@ -38,18 +39,25 @@ impl Drop for HookGuard {
 
 // Original function pointer storage (written once during IAT hook setup)
 static mut ORIG_CREATE_WINDOW_EX_W: usize = 0;
+static mut ORIG_CREATE_WINDOW_EX_A: usize = 0;
 static mut ORIG_SET_WINDOW_TEXT_W: usize = 0;
 static mut ORIG_SET_WINDOW_TEXT_A: usize = 0;
+static mut ORIG_SET_DLG_ITEM_TEXT_A: usize = 0;
 static mut ORIG_APPEND_MENU_W: usize = 0;
+static mut ORIG_APPEND_MENU_A: usize = 0;
 static mut ORIG_INSERT_MENU_W: usize = 0;
 static mut ORIG_INSERT_MENU_A: usize = 0;
 static mut ORIG_MODIFY_MENU_W: usize = 0;
+static mut ORIG_MODIFY_MENU_A: usize = 0;
 static mut ORIG_INSERT_MENU_ITEM_W: usize = 0;
 static mut ORIG_SET_MENU_ITEM_INFO_W: usize = 0;
 static mut ORIG_DRAW_TEXT_W: usize = 0;
+static mut ORIG_DRAW_TEXT_A: usize = 0;
 static mut ORIG_MESSAGE_BOX_W: usize = 0;
 static mut ORIG_MESSAGE_BOX_A: usize = 0;
 static mut ORIG_SEND_MESSAGE_W: usize = 0;
+static mut ORIG_SEND_MESSAGE_A: usize = 0;
+static mut ORIG_LOAD_STRING_A: usize = 0;
 static mut ORIG_TEXT_OUT_W: usize = 0;
 static mut ORIG_TEXT_OUT_A: usize = 0;
 static mut ORIG_EXT_TEXT_OUT_W: usize = 0;
@@ -58,44 +66,33 @@ static mut ORIG_GET_TEXT_EXTENT_POINT_32_A: usize = 0;
 static mut ORIG_GET_TEXT_EXTENT_EX_POINT_W: usize = 0;
 static mut ORIG_CREATE_FONT_A: usize = 0;
 static mut ORIG_DRAW_THEME_TEXT_EX: usize = 0;
-static mut ORIG_QT4_COREAPP_TRANSLATE: usize = 0;
-static mut ORIG_QT4_COREAPP_TRANSLATE_N: usize = 0;
-static mut ORIG_QT4_META_TR: usize = 0;
-static mut ORIG_QT4_META_TR_N: usize = 0;
-static mut ORIG_QT4_META_TR_UTF8: usize = 0;
-static mut ORIG_QT4_META_TR_UTF8_N: usize = 0;
-static mut ORIG_QT4_ABSBUTTON_SETTEXT: usize = 0;
-static mut ORIG_QT4_LABEL_SETTEXT: usize = 0;
-static mut ORIG_QT4_GROUPBOX_SETTITLE: usize = 0;
-static mut ORIG_QT4_ACTION_SETTEXT: usize = 0;
-static mut ORIG_QT4_MENU_SETTITLE: usize = 0;
-static mut ORIG_QT4_ACTION_SETTOOLTIP: usize = 0;
-static mut ORIG_QT4_WIDGET_SETTOOLTIP: usize = 0;
-static mut ORIG_QT4_TAB_SETTEXT: usize = 0;
-static mut ORIG_QT4_TAB_ADD: usize = 0;
-static mut ORIG_QT4_TAB_INSERT: usize = 0;
-static mut ORIG_QT4_PUSHBUTTON_CTOR: usize = 0;
-static mut ORIG_QT4_CHECKBOX_CTOR: usize = 0;
-static mut ORIG_QT4_RADIOBUTTON_CTOR: usize = 0;
-static mut ORIG_QT4_GROUPBOX_CTOR: usize = 0;
-static mut ORIG_QT4_ACTION_CTOR: usize = 0;
-static mut ORIG_QT4_LABEL_CTOR: usize = 0;
-static mut ORIG_QT4_MENUBAR_ADDMENU: usize = 0;
-static mut ORIG_QT4_MENU_ADDMENU: usize = 0;
-static mut ORIG_QT4_MENU_ADDACTION: usize = 0;
-static mut ORIG_QT4_TOOLBAR_ADDACTION: usize = 0;
 
-static QT4_FROM_UTF8_PTR: AtomicUsize = AtomicUsize::new(0);
-static QT4_UTF16_PTR: AtomicUsize = AtomicUsize::new(0);
-static QT4_DTOR_PTR: AtomicUsize = AtomicUsize::new(0);
+static FALLBACK_CREATE_WINDOW_EX_W: AtomicUsize = AtomicUsize::new(0);
+static FALLBACK_SET_WINDOW_TEXT_W: AtomicUsize = AtomicUsize::new(0);
+static FALLBACK_SET_DLG_ITEM_TEXT_W: AtomicUsize = AtomicUsize::new(0);
+static FALLBACK_APPEND_MENU_W: AtomicUsize = AtomicUsize::new(0);
+static FALLBACK_INSERT_MENU_W: AtomicUsize = AtomicUsize::new(0);
+static FALLBACK_MODIFY_MENU_W: AtomicUsize = AtomicUsize::new(0);
+static FALLBACK_DRAW_TEXT_W: AtomicUsize = AtomicUsize::new(0);
+static FALLBACK_MESSAGE_BOX_W: AtomicUsize = AtomicUsize::new(0);
+static FALLBACK_SEND_MESSAGE_W: AtomicUsize = AtomicUsize::new(0);
+static FALLBACK_TEXT_OUT_W: AtomicUsize = AtomicUsize::new(0);
+static FALLBACK_GET_TEXT_EXTENT_POINT_32_W: AtomicUsize = AtomicUsize::new(0);
 
 unsafe fn build_hook_table() -> Vec<HookEntry> {
-    vec![
+    #[allow(unused_mut)]
+    let mut table = vec![
         HookEntry {
             dll_name: "USER32.dll",
             func_name: "CreateWindowExW",
             replacement: hook_create_window_ex_w as *const () as usize,
             original_slot: &raw mut ORIG_CREATE_WINDOW_EX_W,
+        },
+        HookEntry {
+            dll_name: "USER32.dll",
+            func_name: "CreateWindowExA",
+            replacement: hook_create_window_ex_a as *const () as usize,
+            original_slot: &raw mut ORIG_CREATE_WINDOW_EX_A,
         },
         HookEntry {
             dll_name: "USER32.dll",
@@ -111,9 +108,21 @@ unsafe fn build_hook_table() -> Vec<HookEntry> {
         },
         HookEntry {
             dll_name: "USER32.dll",
+            func_name: "SetDlgItemTextA",
+            replacement: hook_set_dlg_item_text_a as *const () as usize,
+            original_slot: &raw mut ORIG_SET_DLG_ITEM_TEXT_A,
+        },
+        HookEntry {
+            dll_name: "USER32.dll",
             func_name: "AppendMenuW",
             replacement: hook_append_menu_w as *const () as usize,
             original_slot: &raw mut ORIG_APPEND_MENU_W,
+        },
+        HookEntry {
+            dll_name: "USER32.dll",
+            func_name: "AppendMenuA",
+            replacement: hook_append_menu_a as *const () as usize,
+            original_slot: &raw mut ORIG_APPEND_MENU_A,
         },
         HookEntry {
             dll_name: "USER32.dll",
@@ -135,6 +144,12 @@ unsafe fn build_hook_table() -> Vec<HookEntry> {
         },
         HookEntry {
             dll_name: "USER32.dll",
+            func_name: "ModifyMenuA",
+            replacement: hook_modify_menu_a as *const () as usize,
+            original_slot: &raw mut ORIG_MODIFY_MENU_A,
+        },
+        HookEntry {
+            dll_name: "USER32.dll",
             func_name: "InsertMenuItemW",
             replacement: hook_insert_menu_item_w as *const () as usize,
             original_slot: &raw mut ORIG_INSERT_MENU_ITEM_W,
@@ -153,6 +168,12 @@ unsafe fn build_hook_table() -> Vec<HookEntry> {
         },
         HookEntry {
             dll_name: "USER32.dll",
+            func_name: "DrawTextA",
+            replacement: hook_draw_text_a as *const () as usize,
+            original_slot: &raw mut ORIG_DRAW_TEXT_A,
+        },
+        HookEntry {
+            dll_name: "USER32.dll",
             func_name: "MessageBoxW",
             replacement: hook_message_box_w as *const () as usize,
             original_slot: &raw mut ORIG_MESSAGE_BOX_W,
@@ -168,6 +189,18 @@ unsafe fn build_hook_table() -> Vec<HookEntry> {
             func_name: "SendMessageW",
             replacement: hook_send_message_w as *const () as usize,
             original_slot: &raw mut ORIG_SEND_MESSAGE_W,
+        },
+        HookEntry {
+            dll_name: "USER32.dll",
+            func_name: "SendMessageA",
+            replacement: hook_send_message_a as *const () as usize,
+            original_slot: &raw mut ORIG_SEND_MESSAGE_A,
+        },
+        HookEntry {
+            dll_name: "USER32.dll",
+            func_name: "LoadStringA",
+            replacement: hook_load_string_a as *const () as usize,
+            original_slot: &raw mut ORIG_LOAD_STRING_A,
         },
         HookEntry {
             dll_name: "GDI32.dll",
@@ -217,163 +250,10 @@ unsafe fn build_hook_table() -> Vec<HookEntry> {
             replacement: hook_draw_theme_text_ex as *const () as usize,
             original_slot: &raw mut ORIG_DRAW_THEME_TEXT_EX,
         },
-        HookEntry {
-            dll_name: "QtCore4.dll",
-            func_name: "?translate@QCoreApplication@@SA?AVQString@@PEBD00W4Encoding@1@@Z",
-            replacement: hook_qt4_coreapp_translate as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_COREAPP_TRANSLATE,
-        },
-        HookEntry {
-            dll_name: "QtCore4.dll",
-            func_name: "?translate@QCoreApplication@@SA?AVQString@@PEBD00W4Encoding@1@H@Z",
-            replacement: hook_qt4_coreapp_translate_n as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_COREAPP_TRANSLATE_N,
-        },
-        HookEntry {
-            dll_name: "QtCore4.dll",
-            func_name: "?tr@QMetaObject@@QEBA?AVQString@@PEBD0@Z",
-            replacement: hook_qt4_meta_tr as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_META_TR,
-        },
-        HookEntry {
-            dll_name: "QtCore4.dll",
-            func_name: "?tr@QMetaObject@@QEBA?AVQString@@PEBD0H@Z",
-            replacement: hook_qt4_meta_tr_n as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_META_TR_N,
-        },
-        HookEntry {
-            dll_name: "QtCore4.dll",
-            func_name: "?trUtf8@QMetaObject@@QEBA?AVQString@@PEBD0@Z",
-            replacement: hook_qt4_meta_tr_utf8 as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_META_TR_UTF8,
-        },
-        HookEntry {
-            dll_name: "QtCore4.dll",
-            func_name: "?trUtf8@QMetaObject@@QEBA?AVQString@@PEBD0H@Z",
-            replacement: hook_qt4_meta_tr_utf8_n as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_META_TR_UTF8_N,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "?setText@QAbstractButton@@QEAAXAEBVQString@@@Z",
-            replacement: hook_qt4_absbutton_settext as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_ABSBUTTON_SETTEXT,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "?setText@QLabel@@QEAAXAEBVQString@@@Z",
-            replacement: hook_qt4_label_settext as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_LABEL_SETTEXT,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "?setTitle@QGroupBox@@QEAAXAEBVQString@@@Z",
-            replacement: hook_qt4_groupbox_settitle as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_GROUPBOX_SETTITLE,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "?setText@QAction@@QEAAXAEBVQString@@@Z",
-            replacement: hook_qt4_action_settext as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_ACTION_SETTEXT,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "?setTitle@QMenu@@QEAAXAEBVQString@@@Z",
-            replacement: hook_qt4_menu_settitle as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_MENU_SETTITLE,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "?setToolTip@QAction@@QEAAXAEBVQString@@@Z",
-            replacement: hook_qt4_action_settooltip as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_ACTION_SETTOOLTIP,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "?setToolTip@QWidget@@QEAAXAEBVQString@@@Z",
-            replacement: hook_qt4_widget_settooltip as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_WIDGET_SETTOOLTIP,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "?setTabText@QTabWidget@@QEAAXHAEBVQString@@@Z",
-            replacement: hook_qt4_tab_settext as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_TAB_SETTEXT,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "?addTab@QTabWidget@@QEAAHPEAVQWidget@@AEBVQString@@@Z",
-            replacement: hook_qt4_tab_add as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_TAB_ADD,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "?insertTab@QTabWidget@@QEAAHHPEAVQWidget@@AEBVQString@@@Z",
-            replacement: hook_qt4_tab_insert as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_TAB_INSERT,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "??0QPushButton@@QEAA@AEBVQString@@PEAVQWidget@@@Z",
-            replacement: hook_qt4_pushbutton_ctor as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_PUSHBUTTON_CTOR,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "??0QCheckBox@@QEAA@AEBVQString@@PEAVQWidget@@@Z",
-            replacement: hook_qt4_checkbox_ctor as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_CHECKBOX_CTOR,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "??0QRadioButton@@QEAA@AEBVQString@@PEAVQWidget@@@Z",
-            replacement: hook_qt4_radiobutton_ctor as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_RADIOBUTTON_CTOR,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "??0QGroupBox@@QEAA@AEBVQString@@PEAVQWidget@@@Z",
-            replacement: hook_qt4_groupbox_ctor as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_GROUPBOX_CTOR,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "??0QAction@@QEAA@AEBVQString@@PEAVQObject@@@Z",
-            replacement: hook_qt4_action_ctor as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_ACTION_CTOR,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "??0QLabel@@QEAA@AEBVQString@@PEAVQWidget@@V?$QFlags@W4WindowType@Qt@@@@@Z",
-            replacement: hook_qt4_label_ctor as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_LABEL_CTOR,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "?addMenu@QMenuBar@@QEAAPEAVQMenu@@AEBVQString@@@Z",
-            replacement: hook_qt4_menubar_addmenu as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_MENUBAR_ADDMENU,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "?addMenu@QMenu@@QEAAPEAV1@AEBVQString@@@Z",
-            replacement: hook_qt4_menu_addmenu as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_MENU_ADDMENU,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "?addAction@QMenu@@QEAAPEAVQAction@@AEBVQString@@@Z",
-            replacement: hook_qt4_menu_addaction as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_MENU_ADDACTION,
-        },
-        HookEntry {
-            dll_name: "QtGui4.dll",
-            func_name: "?addAction@QToolBar@@QEAAPEAVQAction@@AEBVQString@@@Z",
-            replacement: hook_qt4_toolbar_addaction as *const () as usize,
-            original_slot: &raw mut ORIG_QT4_TOOLBAR_ADDACTION,
-        },
-    ]
+    ];
+    #[cfg(target_arch = "x86_64")]
+    crate::qt::append_hooks(&mut table);
+    table
 }
 
 pub unsafe fn install_initial_hooks() {
@@ -391,7 +271,7 @@ unsafe fn ensure_sub_dll_hooks() {
     }
 }
 
-unsafe fn read_wide_z(ptr: *const u16) -> Option<String> {
+pub(crate) unsafe fn read_wide_z(ptr: *const u16) -> Option<String> {
     if (ptr as usize) < 0x10000 {
         return None;
     }
@@ -432,15 +312,103 @@ fn translate_to_wide(s: &str) -> Option<Vec<u16>> {
     Some(tr.encode_utf16().collect())
 }
 
-unsafe fn read_ansi_z(ptr: *const u8) -> Option<String> {
+const USER32_W: [u16; 11] = [
+    b'U' as u16, b'S' as u16, b'E' as u16, b'R' as u16, b'3' as u16, b'2' as u16,
+    b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+];
+const GDI32_W: [u16; 10] = [
+    b'G' as u16, b'D' as u16, b'I' as u16, b'3' as u16, b'2' as u16,
+    b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+];
+
+unsafe fn resolve_w_fallback(
+    iat_orig: usize,
+    cache: &AtomicUsize,
+    dll_w: &[u16],
+    func: &[u8],
+) -> usize {
+    if iat_orig != 0 {
+        return iat_orig;
+    }
+    let cached = cache.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    let hmod = GetModuleHandleW(dll_w.as_ptr());
+    if hmod.is_null() {
+        return 0;
+    }
+    if let Some(p) = GetProcAddress(hmod, func.as_ptr()) {
+        let addr = p as usize;
+        cache.store(addr, Ordering::Relaxed);
+        return addr;
+    }
+    0
+}
+
+unsafe fn decode_ansi_bytes(slice: &[u8]) -> Option<String> {
+    if slice.is_empty() || slice.len() > 8192 {
+        return None;
+    }
+    if let Ok(s) = std::str::from_utf8(slice) {
+        return Some(s.to_string());
+    }
+    let needed = MultiByteToWideChar(0, 0, slice.as_ptr(), slice.len() as i32, std::ptr::null_mut(), 0);
+    if needed <= 0 || needed > 8192 {
+        return None;
+    }
+    let mut wbuf = vec![0u16; needed as usize];
+    let written = MultiByteToWideChar(0, 0, slice.as_ptr(), slice.len() as i32, wbuf.as_mut_ptr(), needed);
+    if written <= 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&wbuf[..written as usize]))
+}
+
+unsafe fn encode_cp_acp_lossless(utf8: &str) -> Option<Vec<u8>> {
+    let wide: Vec<u16> = utf8.encode_utf16().collect();
+    if wide.is_empty() {
+        return None;
+    }
+    let mut used_default: i32 = 0;
+    let needed = WideCharToMultiByte(
+        0,
+        0,
+        wide.as_ptr(),
+        wide.len() as i32,
+        std::ptr::null_mut(),
+        0,
+        std::ptr::null(),
+        &mut used_default,
+    );
+    if needed <= 0 || used_default != 0 {
+        return None;
+    }
+    let mut out = vec![0u8; needed as usize + 1];
+    let written = WideCharToMultiByte(
+        0,
+        0,
+        wide.as_ptr(),
+        wide.len() as i32,
+        out.as_mut_ptr(),
+        needed,
+        std::ptr::null(),
+        &mut used_default,
+    );
+    if written <= 0 || used_default != 0 {
+        return None;
+    }
+    out.truncate(written as usize);
+    out.push(0);
+    Some(out)
+}
+
+pub(crate) unsafe fn read_ansi_z(ptr: *const u8) -> Option<String> {
     if (ptr as usize) < 0x10000 {
         return None;
     }
     let slice = std::ffi::CStr::from_ptr(ptr as *const i8).to_bytes();
-    if slice.is_empty() || slice.len() > 8192 {
-        return None;
-    }
-    std::str::from_utf8(slice).ok().map(|s| s.to_string())
+    decode_ansi_bytes(slice)
 }
 
 unsafe fn read_ansi_n(ptr: *const u8, n: i32) -> Option<String> {
@@ -449,7 +417,7 @@ unsafe fn read_ansi_n(ptr: *const u8, n: i32) -> Option<String> {
     }
     let len = (n as usize).min(8192);
     let slice = std::slice::from_raw_parts(ptr, len);
-    std::str::from_utf8(slice).ok().map(|s| s.to_string())
+    decode_ansi_bytes(slice)
 }
 
 // ============================================================================
@@ -491,6 +459,62 @@ unsafe extern "system" fn hook_create_window_ex_w(
     )
 }
 
+unsafe extern "system" fn hook_create_window_ex_a(
+    dw_ex_style: u32,
+    lp_class_name: *const u8,
+    lp_window_name: *const u8,
+    dw_style: u32,
+    x: i32,
+    y: i32,
+    n_width: i32,
+    n_height: i32,
+    hwnd_parent: HWND,
+    h_menu: HMENU,
+    h_instance: HINSTANCE,
+    lp_param: *const c_void,
+) -> HWND {
+    type FnType = unsafe extern "system" fn(
+        u32, *const u8, *const u8, u32, i32, i32, i32, i32, HWND, HMENU, HINSTANCE, *const c_void,
+    ) -> HWND;
+    let orig: FnType = std::mem::transmute(ORIG_CREATE_WINDOW_EX_A);
+    if let Some(_g) = HookGuard::enter() {
+        ensure_sub_dll_hooks();
+        let w_fn = resolve_w_fallback(
+            ORIG_CREATE_WINDOW_EX_W,
+            &FALLBACK_CREATE_WINDOW_EX_W,
+            &USER32_W,
+            b"CreateWindowExW\0",
+        );
+        if w_fn != 0 {
+            if let Some(text) = read_ansi_z(lp_window_name) {
+                if let Some(title_buf) = translate_to_wide_z(&text) {
+                    let class_buf = if (lp_class_name as usize) < 0x10000 {
+                        None
+                    } else {
+                        read_ansi_z(lp_class_name)
+                            .map(|s| s.encode_utf16().chain([0]).collect::<Vec<u16>>())
+                    };
+                    let class_ptr = class_buf
+                        .as_ref()
+                        .map_or(lp_class_name as *const u16, |b| b.as_ptr());
+                    type FnW = unsafe extern "system" fn(
+                        u32, *const u16, *const u16, u32, i32, i32, i32, i32, HWND, HMENU, HINSTANCE, *const c_void,
+                    ) -> HWND;
+                    let orig_w: FnW = std::mem::transmute(w_fn);
+                    return orig_w(
+                        dw_ex_style, class_ptr, title_buf.as_ptr(), dw_style, x, y, n_width,
+                        n_height, hwnd_parent, h_menu, h_instance, lp_param,
+                    );
+                }
+            }
+        }
+    }
+    orig(
+        dw_ex_style, lp_class_name, lp_window_name, dw_style, x, y, n_width, n_height,
+        hwnd_parent, h_menu, h_instance, lp_param,
+    )
+}
+
 unsafe extern "system" fn hook_set_window_text_w(hwnd: HWND, lp_string: *const u16) -> BOOL {
     type FnType = unsafe extern "system" fn(HWND, *const u16) -> BOOL;
     let orig: FnType = std::mem::transmute(ORIG_SET_WINDOW_TEXT_W);
@@ -508,17 +532,50 @@ unsafe extern "system" fn hook_set_window_text_a(hwnd: HWND, lp_string: *const u
     type FnType = unsafe extern "system" fn(HWND, *const u8) -> BOOL;
     let orig: FnType = std::mem::transmute(ORIG_SET_WINDOW_TEXT_A);
     if let Some(_g) = HookGuard::enter() {
-        if ORIG_SET_WINDOW_TEXT_W != 0 {
+        let w_fn = resolve_w_fallback(
+            ORIG_SET_WINDOW_TEXT_W,
+            &FALLBACK_SET_WINDOW_TEXT_W,
+            &USER32_W,
+            b"SetWindowTextW\0",
+        );
+        if w_fn != 0 {
             if let Some(text) = read_ansi_z(lp_string) {
                 if let Some(buf) = translate_to_wide_z(&text) {
                     type FnW = unsafe extern "system" fn(HWND, *const u16) -> BOOL;
-                    let orig_w: FnW = std::mem::transmute(ORIG_SET_WINDOW_TEXT_W);
+                    let orig_w: FnW = std::mem::transmute(w_fn);
                     return orig_w(hwnd, buf.as_ptr());
                 }
             }
         }
     }
     orig(hwnd, lp_string)
+}
+
+unsafe extern "system" fn hook_set_dlg_item_text_a(
+    h_dlg: HWND,
+    n_id_dlg_item: i32,
+    lp_string: *const u8,
+) -> BOOL {
+    type FnType = unsafe extern "system" fn(HWND, i32, *const u8) -> BOOL;
+    let orig: FnType = std::mem::transmute(ORIG_SET_DLG_ITEM_TEXT_A);
+    if let Some(_g) = HookGuard::enter() {
+        let w_fn = resolve_w_fallback(
+            0,
+            &FALLBACK_SET_DLG_ITEM_TEXT_W,
+            &USER32_W,
+            b"SetDlgItemTextW\0",
+        );
+        if w_fn != 0 {
+            if let Some(text) = read_ansi_z(lp_string) {
+                if let Some(buf) = translate_to_wide_z(&text) {
+                    type FnW = unsafe extern "system" fn(HWND, i32, *const u16) -> BOOL;
+                    let orig_w: FnW = std::mem::transmute(w_fn);
+                    return orig_w(h_dlg, n_id_dlg_item, buf.as_ptr());
+                }
+            }
+        }
+    }
+    orig(h_dlg, n_id_dlg_item, lp_string)
 }
 
 const MF_NON_STRING_MASK: u32 = 0x0004 | 0x0100 | 0x0800; // MF_BITMAP | MF_OWNERDRAW | MF_SEPARATOR
@@ -536,6 +593,36 @@ unsafe extern "system" fn hook_append_menu_w(
             if let Some(text) = read_wide_z(lp_new_item) {
                 if let Some(buf) = translate_to_wide_z(&text) {
                     return orig(h_menu, u_flags, u_id_new_item, buf.as_ptr());
+                }
+            }
+        }
+    }
+    orig(h_menu, u_flags, u_id_new_item, lp_new_item)
+}
+
+unsafe extern "system" fn hook_append_menu_a(
+    h_menu: HMENU,
+    u_flags: u32,
+    u_id_new_item: usize,
+    lp_new_item: *const u8,
+) -> BOOL {
+    type FnType = unsafe extern "system" fn(HMENU, u32, usize, *const u8) -> BOOL;
+    let orig: FnType = std::mem::transmute(ORIG_APPEND_MENU_A);
+    if let Some(_g) = HookGuard::enter() {
+        if (u_flags & MF_NON_STRING_MASK) == 0 {
+            let w_fn = resolve_w_fallback(
+                ORIG_APPEND_MENU_W,
+                &FALLBACK_APPEND_MENU_W,
+                &USER32_W,
+                b"AppendMenuW\0",
+            );
+            if w_fn != 0 {
+                if let Some(text) = read_ansi_z(lp_new_item) {
+                    if let Some(buf) = translate_to_wide_z(&text) {
+                        type FnW = unsafe extern "system" fn(HMENU, u32, usize, *const u16) -> BOOL;
+                        let orig_w: FnW = std::mem::transmute(w_fn);
+                        return orig_w(h_menu, u_flags, u_id_new_item, buf.as_ptr());
+                    }
                 }
             }
         }
@@ -574,12 +661,21 @@ unsafe extern "system" fn hook_insert_menu_a(
     type FnType = unsafe extern "system" fn(HMENU, u32, u32, usize, *const u8) -> BOOL;
     let orig: FnType = std::mem::transmute(ORIG_INSERT_MENU_A);
     if let Some(_g) = HookGuard::enter() {
-        if (u_flags & MF_NON_STRING_MASK) == 0 && ORIG_INSERT_MENU_W != 0 {
-            if let Some(text) = read_ansi_z(lp_new_item) {
-                if let Some(buf) = translate_to_wide_z(&text) {
-                    type FnW = unsafe extern "system" fn(HMENU, u32, u32, usize, *const u16) -> BOOL;
-                    let orig_w: FnW = std::mem::transmute(ORIG_INSERT_MENU_W);
-                    return orig_w(h_menu, u_position, u_flags, u_id_new_item, buf.as_ptr());
+        if (u_flags & MF_NON_STRING_MASK) == 0 {
+            let w_fn = resolve_w_fallback(
+                ORIG_INSERT_MENU_W,
+                &FALLBACK_INSERT_MENU_W,
+                &USER32_W,
+                b"InsertMenuW\0",
+            );
+            if w_fn != 0 {
+                if let Some(text) = read_ansi_z(lp_new_item) {
+                    if let Some(buf) = translate_to_wide_z(&text) {
+                        type FnW =
+                            unsafe extern "system" fn(HMENU, u32, u32, usize, *const u16) -> BOOL;
+                        let orig_w: FnW = std::mem::transmute(w_fn);
+                        return orig_w(h_menu, u_position, u_flags, u_id_new_item, buf.as_ptr());
+                    }
                 }
             }
         }
@@ -601,6 +697,38 @@ unsafe extern "system" fn hook_modify_menu_w(
             if let Some(text) = read_wide_z(lp_new_item) {
                 if let Some(buf) = translate_to_wide_z(&text) {
                     return orig(h_menu, u_position, u_flags, u_id_new_item, buf.as_ptr());
+                }
+            }
+        }
+    }
+    orig(h_menu, u_position, u_flags, u_id_new_item, lp_new_item)
+}
+
+unsafe extern "system" fn hook_modify_menu_a(
+    h_menu: HMENU,
+    u_position: u32,
+    u_flags: u32,
+    u_id_new_item: usize,
+    lp_new_item: *const u8,
+) -> BOOL {
+    type FnType = unsafe extern "system" fn(HMENU, u32, u32, usize, *const u8) -> BOOL;
+    let orig: FnType = std::mem::transmute(ORIG_MODIFY_MENU_A);
+    if let Some(_g) = HookGuard::enter() {
+        if (u_flags & MF_NON_STRING_MASK) == 0 {
+            let w_fn = resolve_w_fallback(
+                ORIG_MODIFY_MENU_W,
+                &FALLBACK_MODIFY_MENU_W,
+                &USER32_W,
+                b"ModifyMenuW\0",
+            );
+            if w_fn != 0 {
+                if let Some(text) = read_ansi_z(lp_new_item) {
+                    if let Some(buf) = translate_to_wide_z(&text) {
+                        type FnW =
+                            unsafe extern "system" fn(HMENU, u32, u32, usize, *const u16) -> BOOL;
+                        let orig_w: FnW = std::mem::transmute(w_fn);
+                        return orig_w(h_menu, u_position, u_flags, u_id_new_item, buf.as_ptr());
+                    }
                 }
             }
         }
@@ -686,6 +814,35 @@ unsafe extern "system" fn hook_draw_text_w(
     orig(hdc, lpch_text, cch_text, lprc, format)
 }
 
+unsafe extern "system" fn hook_draw_text_a(
+    hdc: HDC,
+    lpch_text: *const u8,
+    cch_text: i32,
+    lprc: *mut RECT,
+    format: u32,
+) -> i32 {
+    type FnType = unsafe extern "system" fn(HDC, *const u8, i32, *mut RECT, u32) -> i32;
+    let orig: FnType = std::mem::transmute(ORIG_DRAW_TEXT_A);
+    if let Some(_g) = HookGuard::enter() {
+        let w_fn = resolve_w_fallback(ORIG_DRAW_TEXT_W, &FALLBACK_DRAW_TEXT_W, &USER32_W, b"DrawTextW\0");
+        if w_fn != 0 {
+            let text_opt = if cch_text < 0 {
+                read_ansi_z(lpch_text)
+            } else {
+                read_ansi_n(lpch_text, cch_text)
+            };
+            if let Some(text) = text_opt {
+                if let Some(buf) = translate_to_wide(&text) {
+                    type FnW = unsafe extern "system" fn(HDC, *const u16, i32, *mut RECT, u32) -> i32;
+                    let orig_w: FnW = std::mem::transmute(w_fn);
+                    return orig_w(hdc, buf.as_ptr(), buf.len() as i32, lprc, format);
+                }
+            }
+        }
+    }
+    orig(hdc, lpch_text, cch_text, lprc, format)
+}
+
 unsafe extern "system" fn hook_message_box_w(
     hwnd: HWND,
     lp_text: *const u16,
@@ -713,24 +870,24 @@ unsafe extern "system" fn hook_message_box_a(
     type FnType = unsafe extern "system" fn(HWND, *const u8, *const u8, u32) -> i32;
     let orig: FnType = std::mem::transmute(ORIG_MESSAGE_BOX_A);
     if let Some(_g) = HookGuard::enter() {
-        if ORIG_MESSAGE_BOX_W != 0 {
-            let t_str = if (lp_text as usize) >= 0x10000 {
-                std::ffi::CStr::from_ptr(lp_text as *const i8).to_str().ok()
-            } else {
-                None
-            };
-            let c_str = if (lp_caption as usize) >= 0x10000 {
-                std::ffi::CStr::from_ptr(lp_caption as *const i8).to_str().ok()
-            } else {
-                None
-            };
-            let t_tr = t_str.and_then(translate_to_wide_z);
-            let c_tr = c_str.and_then(translate_to_wide_z);
+        let w_fn = resolve_w_fallback(
+            ORIG_MESSAGE_BOX_W,
+            &FALLBACK_MESSAGE_BOX_W,
+            &USER32_W,
+            b"MessageBoxW\0",
+        );
+        if w_fn != 0 {
+            let t_str = read_ansi_z(lp_text);
+            let c_str = read_ansi_z(lp_caption);
+            let t_tr = t_str.as_deref().and_then(translate_to_wide_z);
+            let c_tr = c_str.as_deref().and_then(translate_to_wide_z);
             if t_tr.is_some() || c_tr.is_some() {
                 type FnW = unsafe extern "system" fn(HWND, *const u16, *const u16, u32) -> i32;
-                let orig_w: FnW = std::mem::transmute(ORIG_MESSAGE_BOX_W);
-                let t_fallback: Option<Vec<u16>> = t_str.map(|s| s.encode_utf16().chain([0]).collect());
-                let c_fallback: Option<Vec<u16>> = c_str.map(|s| s.encode_utf16().chain([0]).collect());
+                let orig_w: FnW = std::mem::transmute(w_fn);
+                let t_fallback: Option<Vec<u16>> =
+                    t_str.map(|s| s.encode_utf16().chain([0]).collect());
+                let c_fallback: Option<Vec<u16>> =
+                    c_str.map(|s| s.encode_utf16().chain([0]).collect());
                 let t_ptr = t_tr
                     .as_ref()
                     .or(t_fallback.as_ref())
@@ -836,6 +993,69 @@ unsafe extern "system" fn hook_send_message_w(
     orig(hwnd, msg, w_param, l_param)
 }
 
+const SB_SETTEXTA: u32 = 0x0401;
+
+unsafe extern "system" fn hook_send_message_a(
+    hwnd: HWND,
+    msg: u32,
+    w_param: WPARAM,
+    l_param: LPARAM,
+) -> LRESULT {
+    type FnType = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+    let orig: FnType = std::mem::transmute(ORIG_SEND_MESSAGE_A);
+    if let Some(_g) = HookGuard::enter() {
+        let target_msg = match msg {
+            WM_SETTEXT => Some(WM_SETTEXT),
+            SB_SETTEXTA => Some(SB_SETTEXTW),
+            _ => None,
+        };
+        if let Some(w_msg) = target_msg {
+            let w_fn = resolve_w_fallback(
+                ORIG_SEND_MESSAGE_W,
+                &FALLBACK_SEND_MESSAGE_W,
+                &USER32_W,
+                b"SendMessageW\0",
+            );
+            if w_fn != 0 {
+                if let Some(text) = read_ansi_z(l_param as *const u8) {
+                    if let Some(buf) = translate_to_wide_z(&text) {
+                        type FnW = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+                        let orig_w: FnW = std::mem::transmute(w_fn);
+                        return orig_w(hwnd, w_msg, w_param, buf.as_ptr() as LPARAM);
+                    }
+                }
+            }
+        }
+    }
+    orig(hwnd, msg, w_param, l_param)
+}
+
+unsafe extern "system" fn hook_load_string_a(
+    h_instance: HINSTANCE,
+    u_id: u32,
+    lp_buffer: *mut u8,
+    cch_buffer_max: i32,
+) -> i32 {
+    type FnType = unsafe extern "system" fn(HINSTANCE, u32, *mut u8, i32) -> i32;
+    let orig: FnType = std::mem::transmute(ORIG_LOAD_STRING_A);
+    let len = orig(h_instance, u_id, lp_buffer, cch_buffer_max);
+    if len > 0 && !lp_buffer.is_null() && cch_buffer_max > 1 {
+        if let Some(_g) = HookGuard::enter() {
+            if let Some(text) = read_ansi_n(lp_buffer, len) {
+                if let Some(tr) = global_engine().and_then(|e| e.translate(&text)) {
+                    if let Some(bytes_z) = encode_cp_acp_lossless(&tr) {
+                        if bytes_z.len() <= cch_buffer_max as usize {
+                            std::ptr::copy_nonoverlapping(bytes_z.as_ptr(), lp_buffer, bytes_z.len());
+                            return (bytes_z.len() - 1) as i32;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    len
+}
+
 // ============================================================================
 // GDI32.dll & UxTheme.dll hooks (FLTK / Tk / wxWidgets custom rendering)
 // ============================================================================
@@ -873,11 +1093,12 @@ unsafe extern "system" fn hook_text_out_a(
     type FnType = unsafe extern "system" fn(HDC, i32, i32, *const u8, i32) -> BOOL;
     let orig: FnType = std::mem::transmute(ORIG_TEXT_OUT_A);
     if let Some(_g) = HookGuard::enter() {
-        if c > 0 && ORIG_TEXT_OUT_W != 0 {
+        let w_fn = resolve_w_fallback(ORIG_TEXT_OUT_W, &FALLBACK_TEXT_OUT_W, &GDI32_W, b"TextOutW\0");
+        if c > 0 && w_fn != 0 {
             if let Some(text) = read_ansi_n(lp_string, c) {
                 if let Some(buf) = translate_to_wide(&text) {
                     type FnW = unsafe extern "system" fn(HDC, i32, i32, *const u16, i32) -> BOOL;
-                    let orig_w: FnW = std::mem::transmute(ORIG_TEXT_OUT_W);
+                    let orig_w: FnW = std::mem::transmute(w_fn);
                     return orig_w(hdc, x, y, buf.as_ptr(), buf.len() as i32);
                 }
             }
@@ -943,11 +1164,17 @@ unsafe extern "system" fn hook_get_text_extent_point_32_a(
     type FnType = unsafe extern "system" fn(HDC, *const u8, i32, *mut SIZE) -> BOOL;
     let orig: FnType = std::mem::transmute(ORIG_GET_TEXT_EXTENT_POINT_32_A);
     if let Some(_g) = HookGuard::enter() {
-        if c > 0 && ORIG_GET_TEXT_EXTENT_POINT_32_W != 0 {
+        let w_fn = resolve_w_fallback(
+            ORIG_GET_TEXT_EXTENT_POINT_32_W,
+            &FALLBACK_GET_TEXT_EXTENT_POINT_32_W,
+            &GDI32_W,
+            b"GetTextExtentPoint32W\0",
+        );
+        if c > 0 && w_fn != 0 {
             if let Some(text) = read_ansi_n(lp_string, c) {
                 if let Some(buf) = translate_to_wide(&text) {
                     type FnW = unsafe extern "system" fn(HDC, *const u16, i32, *mut SIZE) -> BOOL;
-                    let orig_w: FnW = std::mem::transmute(ORIG_GET_TEXT_EXTENT_POINT_32_W);
+                    let orig_w: FnW = std::mem::transmute(w_fn);
                     return orig_w(hdc, buf.as_ptr(), buf.len() as i32, psizl);
                 }
             }
@@ -1039,367 +1266,4 @@ unsafe extern "system" fn hook_draw_theme_text_ex(
         }
     }
     orig(h_theme, hdc, i_part_id, i_state_id, psz_text, cch_text, dw_text_flags, p_rect, p_options)
-}
-
-// ============================================================================
-// QtCore4.dll hooks (Qt 4 C++ i18n APIs: translate / tr / trUtf8)
-// ============================================================================
-
-type Qt4FromUtf8Fn =
-    unsafe extern "C" fn(ret: *mut *mut c_void, s: *const u8, size: i32) -> *mut *mut c_void;
-type Qt4Utf16Fn = unsafe extern "C" fn(this: *const *mut c_void) -> *const u16;
-type Qt4DtorFn = unsafe extern "C" fn(this: *mut *mut c_void);
-
-unsafe fn resolve_qt4_sym(cache: &AtomicUsize, symbol: &[u8]) -> Option<usize> {
-    let cached = cache.load(Ordering::Relaxed);
-    if cached != 0 {
-        return Some(cached);
-    }
-    let mod_name: [u16; 12] = [
-        b'Q' as u16, b't' as u16, b'C' as u16, b'o' as u16, b'r' as u16, b'e' as u16,
-        b'4' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
-    ];
-    let hmod = GetModuleHandleW(mod_name.as_ptr());
-    if hmod.is_null() {
-        return None;
-    }
-    let addr = GetProcAddress(hmod, symbol.as_ptr())? as usize;
-    cache.store(addr, Ordering::Relaxed);
-    Some(addr)
-}
-
-unsafe fn qt4_init_from_utf8(slot: *mut *mut c_void, utf8: &str) -> bool {
-    let Some(addr) = resolve_qt4_sym(&QT4_FROM_UTF8_PTR, b"?fromUtf8@QString@@SA?AV1@PEBDH@Z\0")
-    else {
-        return false;
-    };
-    let from_utf8: Qt4FromUtf8Fn = std::mem::transmute(addr);
-    from_utf8(slot, utf8.as_ptr(), utf8.len() as i32);
-    true
-}
-
-unsafe fn with_translated_qt4_qstring<R>(
-    qstr: *const *mut c_void,
-    fallback: impl FnOnce() -> R,
-    apply: impl FnOnce(*const *mut c_void) -> R,
-) -> R {
-    if !qstr.is_null() {
-        if let Some(_g) = HookGuard::enter() {
-            if let (Some(utf16_addr), Some(dtor_addr)) = (
-                resolve_qt4_sym(&QT4_UTF16_PTR, b"?utf16@QString@@QEBAPEBGXZ\0"),
-                resolve_qt4_sym(&QT4_DTOR_PTR, b"??1QString@@QEAA@XZ\0"),
-            ) {
-                let utf16_fn: Qt4Utf16Fn = std::mem::transmute(utf16_addr);
-                let ptr = utf16_fn(qstr);
-                if let Some(text) = read_wide_z(ptr) {
-                    if let Some(tr) = global_engine().and_then(|e| e.translate(&text)) {
-                        let mut tmp: *mut c_void = std::ptr::null_mut();
-                        if qt4_init_from_utf8(&mut tmp, &tr) {
-                            let res = apply(&tmp);
-                            let dtor: Qt4DtorFn = std::mem::transmute(dtor_addr);
-                            dtor(&mut tmp);
-                            return res;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    fallback()
-}
-
-unsafe fn try_qt4_tr_into_slot(
-    ret: *mut *mut c_void,
-    source_text: *const u8,
-    plural_n: Option<i32>,
-) -> bool {
-    if ret.is_null() {
-        return false;
-    }
-    let Some(_g) = HookGuard::enter() else {
-        return false;
-    };
-    let Some(text) = read_ansi_z(source_text) else {
-        return false;
-    };
-    let Some(mut tr) = global_engine().and_then(|e| e.translate(&text)) else {
-        return false;
-    };
-    if let Some(n) = plural_n {
-        if tr.contains("%n") {
-            tr = tr.replace("%n", &n.to_string());
-        }
-    }
-    qt4_init_from_utf8(ret, &tr)
-}
-
-unsafe extern "C" fn hook_qt4_coreapp_translate(
-    ret: *mut *mut c_void,
-    context: *const u8,
-    source_text: *const u8,
-    disambiguation: *const u8,
-    encoding: i32,
-) -> *mut *mut c_void {
-    type FnType = unsafe extern "C" fn(
-        *mut *mut c_void, *const u8, *const u8, *const u8, i32,
-    ) -> *mut *mut c_void;
-    if try_qt4_tr_into_slot(ret, source_text, None) {
-        return ret;
-    }
-    let orig: FnType = std::mem::transmute(ORIG_QT4_COREAPP_TRANSLATE);
-    orig(ret, context, source_text, disambiguation, encoding)
-}
-
-unsafe extern "C" fn hook_qt4_coreapp_translate_n(
-    ret: *mut *mut c_void,
-    context: *const u8,
-    source_text: *const u8,
-    disambiguation: *const u8,
-    encoding: i32,
-    n: i32,
-) -> *mut *mut c_void {
-    type FnType = unsafe extern "C" fn(
-        *mut *mut c_void, *const u8, *const u8, *const u8, i32, i32,
-    ) -> *mut *mut c_void;
-    if try_qt4_tr_into_slot(ret, source_text, Some(n)) {
-        return ret;
-    }
-    let orig: FnType = std::mem::transmute(ORIG_QT4_COREAPP_TRANSLATE_N);
-    orig(ret, context, source_text, disambiguation, encoding, n)
-}
-
-unsafe extern "C" fn hook_qt4_meta_tr(
-    this: *const c_void,
-    ret: *mut *mut c_void,
-    source_text: *const u8,
-    disambiguation: *const u8,
-) -> *mut *mut c_void {
-    type FnType = unsafe extern "C" fn(
-        *const c_void, *mut *mut c_void, *const u8, *const u8,
-    ) -> *mut *mut c_void;
-    if try_qt4_tr_into_slot(ret, source_text, None) {
-        return ret;
-    }
-    let orig: FnType = std::mem::transmute(ORIG_QT4_META_TR);
-    orig(this, ret, source_text, disambiguation)
-}
-
-unsafe extern "C" fn hook_qt4_meta_tr_n(
-    this: *const c_void,
-    ret: *mut *mut c_void,
-    source_text: *const u8,
-    disambiguation: *const u8,
-    n: i32,
-) -> *mut *mut c_void {
-    type FnType = unsafe extern "C" fn(
-        *const c_void, *mut *mut c_void, *const u8, *const u8, i32,
-    ) -> *mut *mut c_void;
-    if try_qt4_tr_into_slot(ret, source_text, Some(n)) {
-        return ret;
-    }
-    let orig: FnType = std::mem::transmute(ORIG_QT4_META_TR_N);
-    orig(this, ret, source_text, disambiguation, n)
-}
-
-unsafe extern "C" fn hook_qt4_meta_tr_utf8(
-    this: *const c_void,
-    ret: *mut *mut c_void,
-    source_text: *const u8,
-    disambiguation: *const u8,
-) -> *mut *mut c_void {
-    type FnType = unsafe extern "C" fn(
-        *const c_void, *mut *mut c_void, *const u8, *const u8,
-    ) -> *mut *mut c_void;
-    if try_qt4_tr_into_slot(ret, source_text, None) {
-        return ret;
-    }
-    let orig: FnType = std::mem::transmute(ORIG_QT4_META_TR_UTF8);
-    orig(this, ret, source_text, disambiguation)
-}
-
-unsafe extern "C" fn hook_qt4_meta_tr_utf8_n(
-    this: *const c_void,
-    ret: *mut *mut c_void,
-    source_text: *const u8,
-    disambiguation: *const u8,
-    n: i32,
-) -> *mut *mut c_void {
-    type FnType = unsafe extern "C" fn(
-        *const c_void, *mut *mut c_void, *const u8, *const u8, i32,
-    ) -> *mut *mut c_void;
-    if try_qt4_tr_into_slot(ret, source_text, Some(n)) {
-        return ret;
-    }
-    let orig: FnType = std::mem::transmute(ORIG_QT4_META_TR_UTF8_N);
-    orig(this, ret, source_text, disambiguation, n)
-}
-
-// QtGui4.dll widget setters / constructors (shared helpers)
-unsafe fn qt4_setter_void(this: *mut c_void, text: *const *mut c_void, orig_addr: usize) {
-    type FnType = unsafe extern "C" fn(*mut c_void, *const *mut c_void);
-    let orig: FnType = std::mem::transmute(orig_addr);
-    with_translated_qt4_qstring(text, || orig(this, text), |tr| orig(this, tr));
-}
-
-unsafe fn qt4_ctor_parent(
-    this: *mut c_void,
-    text: *const *mut c_void,
-    parent: *mut c_void,
-    orig_addr: usize,
-) -> *mut c_void {
-    type FnType = unsafe extern "C" fn(*mut c_void, *const *mut c_void, *mut c_void) -> *mut c_void;
-    let orig: FnType = std::mem::transmute(orig_addr);
-    with_translated_qt4_qstring(text, || orig(this, text, parent), |tr| orig(this, tr, parent))
-}
-
-unsafe fn qt4_ret_ptr_qstr(
-    this: *mut c_void,
-    text: *const *mut c_void,
-    orig_addr: usize,
-) -> *mut c_void {
-    type FnType = unsafe extern "C" fn(*mut c_void, *const *mut c_void) -> *mut c_void;
-    let orig: FnType = std::mem::transmute(orig_addr);
-    with_translated_qt4_qstring(text, || orig(this, text), |tr| orig(this, tr))
-}
-
-unsafe extern "C" fn hook_qt4_absbutton_settext(this: *mut c_void, text: *const *mut c_void) {
-    qt4_setter_void(this, text, ORIG_QT4_ABSBUTTON_SETTEXT);
-}
-unsafe extern "C" fn hook_qt4_label_settext(this: *mut c_void, text: *const *mut c_void) {
-    qt4_setter_void(this, text, ORIG_QT4_LABEL_SETTEXT);
-}
-unsafe extern "C" fn hook_qt4_groupbox_settitle(this: *mut c_void, text: *const *mut c_void) {
-    qt4_setter_void(this, text, ORIG_QT4_GROUPBOX_SETTITLE);
-}
-unsafe extern "C" fn hook_qt4_action_settext(this: *mut c_void, text: *const *mut c_void) {
-    qt4_setter_void(this, text, ORIG_QT4_ACTION_SETTEXT);
-}
-unsafe extern "C" fn hook_qt4_menu_settitle(this: *mut c_void, text: *const *mut c_void) {
-    qt4_setter_void(this, text, ORIG_QT4_MENU_SETTITLE);
-}
-unsafe extern "C" fn hook_qt4_action_settooltip(this: *mut c_void, text: *const *mut c_void) {
-    qt4_setter_void(this, text, ORIG_QT4_ACTION_SETTOOLTIP);
-}
-unsafe extern "C" fn hook_qt4_widget_settooltip(this: *mut c_void, text: *const *mut c_void) {
-    qt4_setter_void(this, text, ORIG_QT4_WIDGET_SETTOOLTIP);
-}
-
-unsafe extern "C" fn hook_qt4_tab_settext(
-    this: *mut c_void,
-    index: i32,
-    text: *const *mut c_void,
-) {
-    type FnType = unsafe extern "C" fn(*mut c_void, i32, *const *mut c_void);
-    let orig: FnType = std::mem::transmute(ORIG_QT4_TAB_SETTEXT);
-    with_translated_qt4_qstring(
-        text,
-        || orig(this, index, text),
-        |tr| orig(this, index, tr),
-    );
-}
-
-unsafe extern "C" fn hook_qt4_tab_add(
-    this: *mut c_void,
-    page: *mut c_void,
-    label: *const *mut c_void,
-) -> i32 {
-    type FnType = unsafe extern "C" fn(*mut c_void, *mut c_void, *const *mut c_void) -> i32;
-    let orig: FnType = std::mem::transmute(ORIG_QT4_TAB_ADD);
-    with_translated_qt4_qstring(
-        label,
-        || orig(this, page, label),
-        |tr| orig(this, page, tr),
-    )
-}
-
-unsafe extern "C" fn hook_qt4_tab_insert(
-    this: *mut c_void,
-    index: i32,
-    page: *mut c_void,
-    label: *const *mut c_void,
-) -> i32 {
-    type FnType = unsafe extern "C" fn(*mut c_void, i32, *mut c_void, *const *mut c_void) -> i32;
-    let orig: FnType = std::mem::transmute(ORIG_QT4_TAB_INSERT);
-    with_translated_qt4_qstring(
-        label,
-        || orig(this, index, page, label),
-        |tr| orig(this, index, page, tr),
-    )
-}
-
-unsafe extern "C" fn hook_qt4_pushbutton_ctor(
-    this: *mut c_void,
-    text: *const *mut c_void,
-    parent: *mut c_void,
-) -> *mut c_void {
-    qt4_ctor_parent(this, text, parent, ORIG_QT4_PUSHBUTTON_CTOR)
-}
-unsafe extern "C" fn hook_qt4_checkbox_ctor(
-    this: *mut c_void,
-    text: *const *mut c_void,
-    parent: *mut c_void,
-) -> *mut c_void {
-    qt4_ctor_parent(this, text, parent, ORIG_QT4_CHECKBOX_CTOR)
-}
-unsafe extern "C" fn hook_qt4_radiobutton_ctor(
-    this: *mut c_void,
-    text: *const *mut c_void,
-    parent: *mut c_void,
-) -> *mut c_void {
-    qt4_ctor_parent(this, text, parent, ORIG_QT4_RADIOBUTTON_CTOR)
-}
-unsafe extern "C" fn hook_qt4_groupbox_ctor(
-    this: *mut c_void,
-    text: *const *mut c_void,
-    parent: *mut c_void,
-) -> *mut c_void {
-    qt4_ctor_parent(this, text, parent, ORIG_QT4_GROUPBOX_CTOR)
-}
-unsafe extern "C" fn hook_qt4_action_ctor(
-    this: *mut c_void,
-    text: *const *mut c_void,
-    parent: *mut c_void,
-) -> *mut c_void {
-    qt4_ctor_parent(this, text, parent, ORIG_QT4_ACTION_CTOR)
-}
-
-unsafe extern "C" fn hook_qt4_label_ctor(
-    this: *mut c_void,
-    text: *const *mut c_void,
-    parent: *mut c_void,
-    flags: u32,
-) -> *mut c_void {
-    type FnType =
-        unsafe extern "C" fn(*mut c_void, *const *mut c_void, *mut c_void, u32) -> *mut c_void;
-    let orig: FnType = std::mem::transmute(ORIG_QT4_LABEL_CTOR);
-    with_translated_qt4_qstring(
-        text,
-        || orig(this, text, parent, flags),
-        |tr| orig(this, tr, parent, flags),
-    )
-}
-
-unsafe extern "C" fn hook_qt4_menubar_addmenu(
-    this: *mut c_void,
-    title: *const *mut c_void,
-) -> *mut c_void {
-    qt4_ret_ptr_qstr(this, title, ORIG_QT4_MENUBAR_ADDMENU)
-}
-unsafe extern "C" fn hook_qt4_menu_addmenu(
-    this: *mut c_void,
-    title: *const *mut c_void,
-) -> *mut c_void {
-    qt4_ret_ptr_qstr(this, title, ORIG_QT4_MENU_ADDMENU)
-}
-unsafe extern "C" fn hook_qt4_menu_addaction(
-    this: *mut c_void,
-    text: *const *mut c_void,
-) -> *mut c_void {
-    qt4_ret_ptr_qstr(this, text, ORIG_QT4_MENU_ADDACTION)
-}
-unsafe extern "C" fn hook_qt4_toolbar_addaction(
-    this: *mut c_void,
-    text: *const *mut c_void,
-) -> *mut c_void {
-    qt4_ret_ptr_qstr(this, text, ORIG_QT4_TOOLBAR_ADDACTION)
 }

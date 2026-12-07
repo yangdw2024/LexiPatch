@@ -5,8 +5,18 @@ use walkdir::WalkDir;
 
 #[derive(Debug, Clone)]
 pub struct PeHookInfo {
+    pub arch: String,
     pub proxy_dll: String,
     pub imported_ui_dlls: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PeHeaders {
+    pub arch: &'static str,
+    pub import_rva: u32,
+    pub resource_rva: u32,
+    pub has_authenticode: bool,
+    pub sections: Vec<PeSection>,
 }
 
 const SUPPORTED_PROXY_DLLS: &[&str] = &["msimg32.dll", "winmm.dll", "version.dll"];
@@ -40,12 +50,13 @@ const COMMON_UI_SINGLE_WORDS: &[&str] = &[
     "Console", "History", "Interp", "Prefs", "Average", "Align", "Category", "Custom", "Behind",
 ];
 
-struct PeSection {
-    name: String,
-    vaddr: u32,
-    vsize: u32,
-    rptr: u32,
-    rsize: u32,
+#[derive(Debug, Clone)]
+pub(crate) struct PeSection {
+    pub name: String,
+    pub vaddr: u32,
+    pub vsize: u32,
+    pub rptr: u32,
+    pub rsize: u32,
 }
 
 fn read_u16(data: &[u8], off: usize) -> Option<u16> {
@@ -64,7 +75,7 @@ fn read_cstr(data: &[u8], off: usize) -> Option<String> {
     std::str::from_utf8(&slice[..end]).ok().map(|s| s.to_string())
 }
 
-fn parse_pe64_sections(data: &[u8]) -> Option<(u32, Vec<PeSection>)> {
+pub(crate) fn parse_pe_headers(data: &[u8]) -> Option<PeHeaders> {
     if data.len() < 0x100 || &data[0..2] != b"MZ" {
         return None;
     }
@@ -76,11 +87,29 @@ fn parse_pe64_sections(data: &[u8]) -> Option<(u32, Vec<PeSection>)> {
     let opt_size = read_u16(data, e_lfanew + 20)? as usize;
     let opt_off = e_lfanew + 24;
     let magic = read_u16(data, opt_off)?;
-    if magic != 0x020B {
-        // Only x64 PE32+ is supported by the x64 proxy hook DLL
-        return None;
-    }
-    let import_rva = read_u32(data, opt_off + 120)?;
+    let (arch, dir_base, num_rva_off) = match magic {
+        0x020B => ("x64", opt_off + 112, opt_off + 108),
+        0x010B => ("x86", opt_off + 96, opt_off + 92),
+        _ => return None,
+    };
+    let num_dirs = read_u32(data, num_rva_off).unwrap_or(0);
+    let import_rva = if num_dirs > 1 {
+        read_u32(data, dir_base + 8)?
+    } else {
+        0
+    };
+    let resource_rva = if num_dirs > 2 {
+        read_u32(data, dir_base + 16)?
+    } else {
+        0
+    };
+    let has_authenticode = if num_dirs > 4 {
+        let sec_rva = read_u32(data, dir_base + 32).unwrap_or(0);
+        let sec_sz = read_u32(data, dir_base + 36).unwrap_or(0);
+        sec_rva != 0 && sec_sz != 0
+    } else {
+        false
+    };
     let sec_off = opt_off + opt_size;
     let mut sections = Vec::with_capacity(num_sec);
     for i in 0..num_sec {
@@ -100,10 +129,16 @@ fn parse_pe64_sections(data: &[u8]) -> Option<(u32, Vec<PeSection>)> {
             rsize,
         });
     }
-    Some((import_rva, sections))
+    Some(PeHeaders {
+        arch,
+        import_rva,
+        resource_rva,
+        has_authenticode,
+        sections,
+    })
 }
 
-fn rva_to_off(rva: u32, sections: &[PeSection]) -> Option<usize> {
+pub(crate) fn rva_to_off(rva: u32, sections: &[PeSection]) -> Option<usize> {
     for s in sections {
         let span = s.vsize.max(s.rsize);
         if rva >= s.vaddr && rva < s.vaddr.saturating_add(span) {
@@ -113,15 +148,15 @@ fn rva_to_off(rva: u32, sections: &[PeSection]) -> Option<usize> {
     None
 }
 
-/// Inspects a Windows x64 PE executable's Import Directory to determine whether
+/// Inspects a Windows x86/x64 PE executable's Import Directory to determine whether
 /// LexiPatch's non-destructive runtime proxy hook can localize it.
 ///
-/// For modular C++/Qt64 applications whose launcher `.exe` delegates UI & audio/multimedia
+/// For modular C++/Qt applications whose launcher `.exe` delegates UI & audio/multimedia
 /// calls to a sibling DLL (e.g. `gview.exe` -> `QtGui4.dll` -> `WINMM.dll`), this falls back
-/// to scanning immediate PE32+ sibling `.dll` files in the same directory.
+/// to scanning same-architecture sibling `.dll` files in the same directory.
 pub fn detect_pe_hook_target(exe_path: &Path) -> Option<PeHookInfo> {
     let data = fs::read(exe_path).ok()?;
-    parse_pe64_sections(&data)?;
+    let exe_headers = parse_pe_headers(&data)?;
     if let Some(direct) = detect_pe_hook_from_bytes(&data) {
         return Some(direct);
     }
@@ -140,7 +175,38 @@ pub fn detect_pe_hook_target(exe_path: &Path) -> Option<PeHookInfo> {
         .collect();
     sibling_dlls.sort();
 
-    for dll_path in sibling_dlls.into_iter().take(64) {
+    // Prioritize primary Qt runtime DLLs before alphabetical fallback (apps with 100+ DLLs
+    // such as Avogadro2 ship many CRT/API-set stubs alongside Qt5Core/Qt6Core).
+    let priority_names = [
+        "QtCore4.dll",
+        "QtGui4.dll",
+        "Qt5Core.dll",
+        "Qt5Widgets.dll",
+        "Qt6Core.dll",
+        "Qt6Widgets.dll",
+    ];
+    for pname in priority_names {
+        let cand = parent.join(pname);
+        if cand.is_file() {
+            if let Ok(dll_bytes) = fs::read(&cand) {
+                if let Some(info) = detect_pe_hook_from_bytes(&dll_bytes) {
+                    if info.arch == exe_headers.arch {
+                        return Some(info);
+                    }
+                }
+            }
+        }
+    }
+
+    for dll_path in sibling_dlls
+        .into_iter()
+        .filter(|p| {
+            p.file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| !n.to_ascii_lowercase().starts_with("api-ms-"))
+        })
+        .take(64)
+    {
         let Some(name) = dll_path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
@@ -152,7 +218,9 @@ pub fn detect_pe_hook_target(exe_path: &Path) -> Option<PeHookInfo> {
         }
         if let Ok(dll_bytes) = fs::read(&dll_path) {
             if let Some(info) = detect_pe_hook_from_bytes(&dll_bytes) {
-                return Some(info);
+                if info.arch == exe_headers.arch {
+                    return Some(info);
+                }
             }
         }
     }
@@ -160,24 +228,10 @@ pub fn detect_pe_hook_target(exe_path: &Path) -> Option<PeHookInfo> {
 }
 
 pub fn detect_pe_hook_from_bytes(data: &[u8]) -> Option<PeHookInfo> {
-    let (import_rva, sections) = parse_pe64_sections(data)?;
-    if import_rva == 0 {
+    let headers = parse_pe_headers(data)?;
+    let imported_dlls = read_pe_imported_dlls(data);
+    if imported_dlls.is_empty() {
         return None;
-    }
-    let mut off = rva_to_off(import_rva, &sections)?;
-    let mut imported_dlls: Vec<String> = Vec::new();
-    for _ in 0..512 {
-        let ilt_rva = read_u32(data, off)?;
-        let name_rva = read_u32(data, off + 12)?;
-        if ilt_rva == 0 && name_rva == 0 {
-            break;
-        }
-        if let Some(name_off) = rva_to_off(name_rva, &sections) {
-            if let Some(dll) = read_cstr(data, name_off) {
-                imported_dlls.push(dll);
-            }
-        }
-        off += 20;
     }
 
     let imported_ui_dlls: Vec<String> = imported_dlls
@@ -201,12 +255,13 @@ pub fn detect_pe_hook_from_bytes(data: &[u8]) -> Option<PeHookInfo> {
     })?;
 
     Some(PeHookInfo {
+        arch: headers.arch.to_string(),
         proxy_dll,
         imported_ui_dlls,
     })
 }
 
-/// Extracts candidate human-readable UI strings from a PE64 `.rdata` section,
+/// Extracts candidate human-readable UI strings from a PE `.rdata` section,
 /// merged with any `lexipatch_captured.json` recorded during live runtime capture.
 pub fn extract_pe_ui_strings(exe_path: &Path) -> Result<Vec<String>, String> {
     let data = fs::read(exe_path).map_err(|e| format!("读取 PE 文件失败: {}", e))?;
@@ -227,27 +282,135 @@ pub fn extract_pe_ui_strings(exe_path: &Path) -> Result<Vec<String>, String> {
         }
     }
 
-    // 2. Static extraction from .rdata
-    if let Some((_, sections)) = parse_pe64_sections(&data) {
-        for sec in &sections {
-            if sec.name == ".rdata" || sec.name == "_RDATA" {
-                let start = sec.rptr as usize;
-                let end = start.saturating_add(sec.rsize as usize).min(data.len());
-                if start < end {
-                    let slice = &data[start..end];
-                    extract_ascii_ui_strings(slice, &mut set);
-                    extract_utf16le_ui_strings(slice, &mut set);
-                }
-            }
-        }
-    }
+    // 2. Static extraction from .rdata / _RDATA / .rodata / .data
+    extract_pe_bytes_ui_strings(&data, &mut set);
 
-    // 3. Extract UI strings from sibling Tcl/Tk scripts (e.g. VMD plugins & Extensions menus)
+    // 3. Extract UI strings from non-runtime app-owned sibling DLLs (e.g. AvogadroQtPlugins.dll)
     if let Some(parent) = exe_path.parent() {
+        extract_sibling_app_dll_strings(&data, parent, &mut set);
+        // 4. Extract UI strings from sibling Tcl/Tk scripts (e.g. VMD plugins & Extensions menus)
         extract_tcl_dir_ui_strings(parent, &mut set);
     }
 
     Ok(set.into_iter().collect())
+}
+
+fn extract_pe_bytes_ui_strings(data: &[u8], set: &mut BTreeSet<String>) {
+    if let Some(headers) = parse_pe_headers(data) {
+        for sec in &headers.sections {
+            let is_str_sec = matches!(sec.name.as_str(), ".rdata" | "_RDATA" | ".rodata" | ".data");
+            if is_str_sec && sec.rsize <= 16 * 1024 * 1024 {
+                let start = sec.rptr as usize;
+                let end = start.saturating_add(sec.rsize as usize).min(data.len());
+                if start < end {
+                    let slice = &data[start..end];
+                    extract_ascii_ui_strings(slice, set);
+                    extract_utf16le_ui_strings(slice, set);
+                }
+            }
+        }
+    }
+}
+
+fn is_thirdparty_runtime_dll(lower_name: &str) -> bool {
+    SUPPORTED_PROXY_DLLS.contains(&lower_name)
+        || lower_name.starts_with("qt5")
+        || lower_name.starts_with("qt6")
+        || matches!(
+            lower_name,
+            "qtcore4.dll"
+                | "qtgui4.dll"
+                | "qtxml4.dll"
+                | "qtsvg4.dll"
+                | "qtnetwork4.dll"
+                | "qtopengl4.dll"
+                | "qtsql4.dll"
+                | "qt3support4.dll"
+                | "qtxmlpatterns4.dll"
+                | "opengl32sw.dll"
+                | "d3dcompiler_47.dll"
+                | "dxcompiler.dll"
+                | "dxil.dll"
+                | "libegl.dll"
+                | "libglesv2.dll"
+        )
+        || lower_name.starts_with("api-ms-")
+        || lower_name.starts_with("vcruntime")
+        || lower_name.starts_with("msvcp")
+        || lower_name.starts_with("msvcr")
+        || lower_name.starts_with("ucrt")
+        || lower_name.starts_with("icu")
+        || lower_name.starts_with("libstdc++")
+        || lower_name.starts_with("libgcc")
+}
+
+fn read_pe_imported_dlls(data: &[u8]) -> Vec<String> {
+    let Some(headers) = parse_pe_headers(data) else {
+        return Vec::new();
+    };
+    if headers.import_rva == 0 {
+        return Vec::new();
+    }
+    let Some(mut off) = rva_to_off(headers.import_rva, &headers.sections) else {
+        return Vec::new();
+    };
+    let mut imported = Vec::new();
+    for _ in 0..512 {
+        let Some(ilt_rva) = read_u32(data, off) else {
+            break;
+        };
+        let Some(name_rva) = read_u32(data, off + 12) else {
+            break;
+        };
+        if ilt_rva == 0 && name_rva == 0 {
+            break;
+        }
+        if let Some(name_off) = rva_to_off(name_rva, &headers.sections) {
+            if let Some(dll) = read_cstr(data, name_off) {
+                imported.push(dll);
+            }
+        }
+        off += 20;
+    }
+    imported
+}
+
+fn extract_sibling_app_dll_strings(exe_data: &[u8], parent: &Path, out: &mut BTreeSet<String>) {
+    let exe_imports = read_pe_imported_dlls(exe_data);
+    let mut scanned = 0usize;
+    for dll in exe_imports {
+        let lower = dll.to_ascii_lowercase();
+        if is_thirdparty_runtime_dll(&lower) {
+            continue;
+        }
+        let sibling_path = parent.join(&dll);
+        if !sibling_path.is_file() {
+            continue;
+        }
+        if let Ok(meta) = fs::metadata(&sibling_path) {
+            if meta.len() > 24 * 1024 * 1024 {
+                continue;
+            }
+        }
+        if let Ok(bytes) = fs::read(&sibling_path) {
+            let sub_imps = read_pe_imported_dlls(&bytes);
+            let touches_ui = sub_imps.iter().any(|d| {
+                let dl = d.to_ascii_lowercase();
+                dl == "user32.dll"
+                    || dl == "qtgui4.dll"
+                    || dl == "qt5widgets.dll"
+                    || dl == "qt6widgets.dll"
+                    || dl == "qt6gui.dll"
+            });
+            if touches_ui {
+                extract_pe_bytes_ui_strings(&bytes, out);
+                scanned += 1;
+                if scanned >= 16 {
+                    break;
+                }
+            }
+        }
+    }
 }
 
 fn extract_tcl_dir_ui_strings(root: &Path, out: &mut BTreeSet<String>) {
@@ -599,7 +762,7 @@ label $w.dyn -text "$dynamic_var"
         assert!(!set.contains("$dynamic_var"));
     }
 
-    fn make_minimal_pe64(magic: u16, imported_dlls: &[&str]) -> Vec<u8> {
+    fn make_minimal_pe(magic: u16, imported_dlls: &[&str]) -> Vec<u8> {
         let mut buf = vec![0u8; 0x1000];
         buf[0..2].copy_from_slice(b"MZ");
         buf[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
@@ -611,7 +774,13 @@ label $w.dyn -text "$dynamic_var"
         buf[opt..opt + 2].copy_from_slice(&magic.to_le_bytes());
         // Import directory at RVA 0x400 (file offset 0x400 in identity-mapped section)
         let imp_rva = 0x400u32;
-        buf[opt + 120..opt + 124].copy_from_slice(&imp_rva.to_le_bytes());
+        if magic == 0x010B {
+            buf[opt + 92..opt + 96].copy_from_slice(&16u32.to_le_bytes());
+            buf[opt + 104..opt + 108].copy_from_slice(&imp_rva.to_le_bytes());
+        } else {
+            buf[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+            buf[opt + 120..opt + 124].copy_from_slice(&imp_rva.to_le_bytes());
+        }
         // 1 section at opt + 0xF0 covering 0x200..0x1000
         let sec = opt + 0xF0;
         buf[sec..sec + 6].copy_from_slice(b".rdata");
@@ -634,22 +803,67 @@ label $w.dyn -text "$dynamic_var"
     }
 
     #[test]
-    fn pe_hook_detector_handles_direct_sibling_dll_and_x86_rejection() {
+    fn pe_hook_detector_handles_direct_x86_and_sibling_dlls() {
         let dir = std::env::temp_dir().join(format!("lexipatch_pe_test_{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
 
-        // 1. x86 PE32 (0x010B) is rejected cleanly even if importing USER32/WINMM
-        let x86_path = dir.join("legacy_x86.exe");
-        fs::write(&x86_path, make_minimal_pe64(0x010B, &["USER32.dll", "WINMM.dll"])).unwrap();
-        assert!(detect_pe_hook_target(&x86_path).is_none());
+        // 1. Unknown optional magic is rejected
+        let bad_path = dir.join("bad_magic.exe");
+        fs::write(&bad_path, make_minimal_pe(0x9999, &["USER32.dll", "WINMM.dll"])).unwrap();
+        assert!(detect_pe_hook_target(&bad_path).is_none());
 
-        // 2. Modular x64 exe without direct proxy falls back to sibling QtGui4.dll
+        // 2. x86 PE32 (0x010B) detects x86 + VERSION.dll
+        let x86_path = dir.join("legacy_x86.exe");
+        fs::write(&x86_path, make_minimal_pe(0x010B, &["USER32.dll", "VERSION.dll"])).unwrap();
+        let x86_info = detect_pe_hook_target(&x86_path).expect("should detect x86 version.dll");
+        assert_eq!(x86_info.arch, "x86");
+        assert_eq!(x86_info.proxy_dll, "version.dll");
+
+        // 3. Modular x64 exe without direct proxy falls back to same-arch sibling QtGui4.dll
         let exe_path = dir.join("modular.exe");
         let qt_path = dir.join("QtGui4.dll");
-        fs::write(&exe_path, make_minimal_pe64(0x020B, &["QtGui4.dll", "QtCore4.dll"])).unwrap();
-        fs::write(&qt_path, make_minimal_pe64(0x020B, &["USER32.dll", "WINMM.dll"])).unwrap();
+        fs::write(&exe_path, make_minimal_pe(0x020B, &["QtGui4.dll", "QtCore4.dll"])).unwrap();
+        fs::write(&qt_path, make_minimal_pe(0x020B, &["USER32.dll", "WINMM.dll"])).unwrap();
         let detected = detect_pe_hook_target(&exe_path).expect("should detect sibling DLL proxy");
+        assert_eq!(detected.arch, "x64");
         assert_eq!(detected.proxy_dll, "winmm.dll");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extracts_ui_strings_from_sibling_app_dll_and_prioritizes_qt6_runtime() {
+        let dir = std::env::temp_dir().join(format!("lexipatch_qt6_sib_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+
+        // Thin exe importing MyAppPlugins.dll + Qt6Core.dll (even past 64 api-ms- stubs)
+        for i in 0..70 {
+            let stub = dir.join(format!("api-ms-win-crt-dummy-{i:02}.dll"));
+            fs::write(&stub, make_minimal_pe(0x020B, &["USER32.dll", "MSIMG32.dll"])).unwrap();
+        }
+        let exe = dir.join("thin_app.exe");
+        fs::write(&exe, make_minimal_pe(0x020B, &["MyAppPlugins.dll", "Qt6Core.dll"])).unwrap();
+
+        let qt6 = dir.join("Qt6Core.dll");
+        fs::write(&qt6, make_minimal_pe(0x020B, &["USER32.dll", "VERSION.dll"])).unwrap();
+
+        let mut plugin_pe = make_minimal_pe(0x020B, &["Qt6Widgets.dll"]);
+        let marker = b"Extension Preferences\0";
+        plugin_pe[0x800..0x800 + marker.len()].copy_from_slice(marker);
+        fs::write(dir.join("MyAppPlugins.dll"), &plugin_pe).unwrap();
+
+        let info = detect_pe_hook_target(&exe).expect("must prioritize Qt6Core.dll past api-ms stubs");
+        assert_eq!(info.proxy_dll, "version.dll");
+
+        let strings = extract_pe_ui_strings(&exe).unwrap();
+        assert!(
+            strings.iter().any(|s| s == "Extension Preferences"),
+            "must extract UI strings from app-owned sibling MyAppPlugins.dll"
+        );
+        assert!(
+            !strings.iter().any(|s| s == "Qt6Widgets.dll"),
+            "must not accidentally treat DLL import names as UI strings"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

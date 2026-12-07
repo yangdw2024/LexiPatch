@@ -96,6 +96,8 @@ pub fn infer_format(filename: &str) -> String {
         "ts".into()
     } else if lower.ends_with(".xml") {
         "xml".into()
+    } else if lower.ends_with(".html") || lower.ends_with(".htm") {
+        "html".into()
     } else {
         "txt".into()
     }
@@ -110,6 +112,9 @@ pub fn parse_content(content: &str, format: &str) -> Vec<ParsedEntry> {
     match format {
         "json" | "arb" => parse_json(body, format == "arb"),
         "pe_hook" => parse_pe_hook(body),
+        "pe_rsrc" => parse_pe_rsrc(body),
+        "electron_asar" => parse_electron_asar(body),
+        "html" => parse_html_ui(body),
         "yaml" => parse_yaml(body),
         "toml" => parse_toml(body),
         "properties" => parse_properties(body),
@@ -126,6 +131,10 @@ pub fn validate_content(content: &str, format: &str) -> Result<(), String> {
         "json" | "arb" | "pe_hook" => serde_json::from_str::<serde_json::Value>(body)
             .map(|_| ())
             .map_err(|e| format!("JSON 语法无效: {e}")),
+        "pe_rsrc" => serde_json::from_str::<crate::rsrc_editor::PeRsrcDocument>(body)
+            .map(|_| ())
+            .map_err(|e| format!("PE .rsrc 资源清单 JSON 无效: {e}")),
+        "electron_asar" => validate_electron_asar(body),
         "yaml" => serde_yml::from_str::<serde_yml::Value>(body)
             .map(|_| ())
             .map_err(|e| format!("YAML 语法无效: {e}")),
@@ -176,6 +185,9 @@ pub fn patch_content(raw_content: &str, format: &str, units: &[TranslationUnit])
     let patched = match format {
         "json" | "arb" => patch_json(body, &map, eol, had_trailing_nl),
         "pe_hook" => patch_pe_hook(body, &map),
+        "pe_rsrc" => patch_pe_rsrc(body, &map),
+        "electron_asar" => patch_electron_asar(body, &map),
+        "html" => patch_html_ui(body, &map, eol, had_trailing_nl),
         "yaml" => patch_yaml(body, &map, eol, had_trailing_nl),
         "toml" => patch_toml(body, &map, eol, had_trailing_nl),
         "properties" => patch_properties(body, &map, eol, had_trailing_nl),
@@ -231,6 +243,242 @@ fn patch_pe_hook(body: &str, map: &HashMap<&str, &str>) -> String {
         }
     }
     serde_json::to_string_pretty(&val).unwrap_or_else(|_| body.to_string())
+}
+
+// ==================== PE_RSRC (Windows .rsrc Resource Manifest) ====================
+
+fn parse_pe_rsrc(body: &str) -> Vec<ParsedEntry> {
+    let Ok(doc) = serde_json::from_str::<crate::rsrc_editor::PeRsrcDocument>(body) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in doc.items {
+        if item.text.trim().is_empty() {
+            continue;
+        }
+        let existing_target = doc
+            .entries
+            .get(&item.key_path)
+            .filter(|t| !t.trim().is_empty() && t.as_str() != item.text)
+            .cloned()
+            .unwrap_or_default();
+        out.push(ParsedEntry {
+            key_path: item.key_path,
+            source: item.text,
+            existing_target,
+        });
+    }
+    out
+}
+
+fn patch_pe_rsrc(body: &str, map: &HashMap<&str, &str>) -> String {
+    let Ok(mut doc) = serde_json::from_str::<crate::rsrc_editor::PeRsrcDocument>(body) else {
+        return body.to_string();
+    };
+    for item in &doc.items {
+        if let Some(&translated) = map.get(item.key_path.as_str()) {
+            if translated.trim().is_empty() || translated == item.text {
+                doc.entries.remove(&item.key_path);
+            } else {
+                doc.entries
+                    .insert(item.key_path.clone(), translated.to_string());
+            }
+        }
+    }
+    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| body.to_string())
+}
+
+// ==================== ELECTRON_ASAR (Virtual Embedded Archive Entry) ====================
+
+fn parse_electron_asar(body: &str) -> Vec<ParsedEntry> {
+    let Ok(manifest) = serde_json::from_str::<crate::asar::AsarEntryManifest>(body) else {
+        return Vec::new();
+    };
+    parse_content(&manifest.raw_inner_content, &manifest.inner_format)
+}
+
+fn validate_electron_asar(body: &str) -> Result<(), String> {
+    let manifest = serde_json::from_str::<crate::asar::AsarEntryManifest>(body)
+        .map_err(|e| format!("ASAR 条目清单 JSON 无效: {e}"))?;
+    validate_content(&manifest.raw_inner_content, &manifest.inner_format)
+}
+
+fn patch_electron_asar(body: &str, map: &HashMap<&str, &str>) -> String {
+    let Ok(mut manifest) = serde_json::from_str::<crate::asar::AsarEntryManifest>(body) else {
+        return body.to_string();
+    };
+    let units: Vec<TranslationUnit> = parse_content(&manifest.raw_inner_content, &manifest.inner_format)
+        .into_iter()
+        .filter_map(|e| {
+            map.get(e.key_path.as_str()).map(|&target| TranslationUnit {
+                id: String::new(),
+                file_id: String::new(),
+                project_id: String::new(),
+                key_path: e.key_path,
+                source: e.source,
+                target: target.to_string(),
+                status: "translated".into(),
+                qa_warning: None,
+                term_hits: Vec::new(),
+                fuzzy_score: 100,
+                updated_at: 0,
+            })
+        })
+        .collect();
+    manifest.raw_inner_content =
+        patch_content(&manifest.raw_inner_content, &manifest.inner_format, &units);
+    serde_json::to_string_pretty(&manifest).unwrap_or_else(|_| body.to_string())
+}
+
+// ==================== HTML (Lossless Tag/Attribute UI Patching) ====================
+
+struct HtmlSpan {
+    start: usize,
+    end: usize,
+    key: String,
+    text: String,
+    is_attr: bool,
+}
+
+fn collect_html_spans(body: &str) -> Vec<HtmlSpan> {
+    let lower = body.to_ascii_lowercase();
+    let mut spans = Vec::new();
+    let mut tag_idx = 0usize;
+    let mut attr_idx = 0usize;
+
+    for tag in ["title", "h1", "h2", "h3", "h4", "button", "label"] {
+        let open_pat = format!("<{tag}");
+        let close_pat = format!("</{tag}>");
+        let mut cursor = 0usize;
+        while let Some(rel) = lower[cursor..].find(&open_pat) {
+            let start_tag = cursor + rel;
+            let after_name = start_tag + open_pat.len();
+            let next_ch = lower.as_bytes().get(after_name).copied().unwrap_or(0);
+            if next_ch != b'>' && !next_ch.is_ascii_whitespace() {
+                cursor = after_name;
+                continue;
+            }
+            let Some(gt_rel) = lower[after_name..].find('>') else {
+                break;
+            };
+            let content_start = after_name + gt_rel + 1;
+            let Some(end_rel) = lower[content_start..].find(&close_pat) else {
+                cursor = content_start;
+                continue;
+            };
+            let content_end = content_start + end_rel;
+            let inner = &body[content_start..content_end];
+            let trimmed = inner.trim();
+            if !inner.contains('<')
+                && !trimmed.is_empty()
+                && !trimmed.contains("{{")
+                && !trimmed.contains("${")
+                && trimmed.chars().any(|c| c.is_alphabetic())
+            {
+                let key = if tag == "title" {
+                    "html.title".to_string()
+                } else {
+                    let k = format!("html.{tag}[{tag_idx}]");
+                    tag_idx += 1;
+                    k
+                };
+                spans.push(HtmlSpan {
+                    start: content_start,
+                    end: content_end,
+                    key,
+                    text: trimmed.to_string(),
+                    is_attr: false,
+                });
+            }
+            cursor = content_end + close_pat.len();
+        }
+    }
+
+    // Also inspect <input type="button|submit|reset" value="...">
+    let mut cursor = 0usize;
+    while let Some(rel) = lower[cursor..].find("<input") {
+        let start_tag = cursor + rel;
+        let Some(gt_rel) = lower[start_tag..].find('>') else {
+            break;
+        };
+        let end_tag = start_tag + gt_rel + 1;
+        let tag_lower = &lower[start_tag..end_tag];
+        let is_btn = tag_lower.contains("type=\"button\"")
+            || tag_lower.contains("type=\"submit\"")
+            || tag_lower.contains("type=\"reset\"")
+            || tag_lower.contains("type='button'")
+            || tag_lower.contains("type='submit'");
+        if is_btn {
+            if let Some(vrel) = tag_lower.find("value=\"") {
+                let vs = start_tag + vrel + 7;
+                if let Some(qrel) = body[vs..end_tag].find('"') {
+                    let ve = vs + qrel;
+                    let val = body[vs..ve].trim();
+                    if !val.is_empty() && val.chars().any(|c| c.is_alphabetic()) {
+                        spans.push(HtmlSpan {
+                            start: vs,
+                            end: ve,
+                            key: format!("html.input[{attr_idx}]"),
+                            text: val.to_string(),
+                            is_attr: true,
+                        });
+                        attr_idx += 1;
+                    }
+                }
+            }
+        }
+        cursor = end_tag;
+    }
+
+    spans.sort_by_key(|s| s.start);
+    let mut deduped: Vec<HtmlSpan> = Vec::with_capacity(spans.len());
+    let mut last_end = 0usize;
+    for s in spans {
+        if s.start >= last_end {
+            last_end = s.end;
+            deduped.push(s);
+        }
+    }
+    deduped
+}
+
+fn escape_html_text(s: &str, is_attr: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' if is_attr => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn parse_html_ui(body: &str) -> Vec<ParsedEntry> {
+    collect_html_spans(body)
+        .into_iter()
+        .map(|s| ParsedEntry {
+            key_path: s.key,
+            source: s.text,
+            existing_target: String::new(),
+        })
+        .collect()
+}
+
+fn patch_html_ui(body: &str, map: &HashMap<&str, &str>, eol: &str, had_trailing_nl: bool) -> String {
+    let spans = collect_html_spans(body);
+    let mut out = body.to_string();
+    for s in spans.into_iter().rev() {
+        if let Some(&tr) = map.get(s.key.as_str()) {
+            if !tr.trim().is_empty() && tr != s.text {
+                let escaped = escape_html_text(tr, s.is_attr);
+                out.replace_range(s.start..s.end, &escaped);
+            }
+        }
+    }
+    normalize_eol_and_bom(out, false, eol, had_trailing_nl)
 }
 
 // ==================== JSON / ARB ====================
@@ -1463,5 +1711,47 @@ mod tests {
         assert!(validate_content("", "xml").is_err());
         assert!(validate_content("<?xml version=\"1.0\"?>", "xml").is_err());
         assert!(validate_content("<root/>", "xml").is_ok());
+    }
+
+    #[test]
+    fn test_pe_rsrc_parse_validate_and_patch() {
+        let doc = crate::rsrc_editor::PeRsrcDocument {
+            version: 1,
+            binary_sha256: "abc123".into(),
+            source_exe_path: None,
+            has_authenticode: false,
+            menu_count: 1,
+            dialog_count: 0,
+            string_table_count: 0,
+            entries: std::collections::BTreeMap::new(),
+            items: vec![
+                crate::rsrc_editor::PeRsrcEntry {
+                    key_path: "menu:#1:1033:0".into(),
+                    rsrc_type: crate::rsrc_editor::RT_MENU,
+                    resource_id: "#1".into(),
+                    lang_id: 1033,
+                    text: "&File".into(),
+                },
+                crate::rsrc_editor::PeRsrcEntry {
+                    key_path: "menu:#1:1033:1".into(),
+                    rsrc_type: crate::rsrc_editor::RT_MENU,
+                    resource_id: "#1".into(),
+                    lang_id: 1033,
+                    text: "   ".into(),
+                },
+            ],
+        };
+        let raw = serde_json::to_string_pretty(&doc).unwrap();
+        assert!(validate_content(&raw, "pe_rsrc").is_ok());
+        assert!(validate_content("{\"bad\": 1}", "pe_rsrc").is_err());
+
+        let parsed = parse_content(&raw, "pe_rsrc");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].key_path, "menu:#1:1033:0");
+        assert_eq!(parsed[0].source, "&File");
+
+        let patched = patch_content(&raw, "pe_rsrc", &[mk_unit("menu:#1:1033:0", "&File", "文件(&F)")]);
+        let parsed_after = parse_content(&patched, "pe_rsrc");
+        assert_eq!(parsed_after[0].existing_target, "文件(&F)");
     }
 }

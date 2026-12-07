@@ -7,6 +7,8 @@ pub mod hooks;
 pub mod iat;
 #[cfg(windows)]
 pub mod proxy;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod qt;
 
 #[cfg(windows)]
 use std::ffi::c_void;
