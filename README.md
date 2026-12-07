@@ -1,5 +1,7 @@
 # 译铸 · LexiPatch
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24932726.svg)](https://doi.org/10.5281/zenodo.24932726)
+
 > Rust + Tauri 2 + SQLite 驱动的软件汉化与独立 `.exe` 补丁铸造平台
 
 **译铸 LexiPatch** 面向开发者、开源汉化组与本地化团队，提供从「扫描真实软件目录 → 格式无损解析 → 高并发大模型翻译 → 占位符 QA 校验 → 一键铸造独立 `.exe` 汉化补丁（含 SHA-256 校验与完整备份还原）」的桌面端工作流。
