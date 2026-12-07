@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use this software in your research, please cite it as below."
+type: software
+title: "LexiPatch"
+version: "2.0.1"
+date-released: "2026-12-07"
+license: "MIT"
+repository-code: "https://github.com/yangdw2024/LexiPatch"
+url: "https://github.com/yangdw2024/LexiPatch"
+authors:
+  - family-names: "Yang"
+    given-names: "dw"
+    orcid: "https://orcid.org/0009-0006-6247-4924"
+abstract: "LexiPatch — Rust + Tauri 2 + SQLite driven software localization and standalone .exe patch builder"
+keywords:
+  - "i18n"
+  - "llm"
+  - "localization"
+  - "rust"
+  - "tauri"
+  - "translation"
+  - "windows"
