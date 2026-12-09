@@ -33,7 +33,7 @@ function main() {
   }
 
   const args = ["-m", "lexipatch.cli", ...process.argv.slice(2)];
-  const run = spawnSync(py, args, { stdio: "inherit" });
+  const run = spawnSync(py, args, { stdio: "inherit", env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" } });
   process.exit(run.status === null ? 1 : run.status);
 }
 

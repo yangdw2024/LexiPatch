@@ -2165,7 +2165,7 @@ dependencies = [
 
 [[package]]
 name = "lexipatch-hook"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -4815,7 +4815,7 @@ dependencies = [
 
 [[package]]
 name = "transcore-app"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "chrono",
  "hex",
@@ -4842,7 +4842,7 @@ dependencies = [
 
 [[package]]
 name = "transcore-patcher"
-version = "2.0.0"
+version = "2.0.2"
 dependencies = [
  "hex",
  "rfd 0.15.4",

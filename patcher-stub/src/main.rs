@@ -289,6 +289,29 @@ fn auto_detect_dir(manifest: &PatchManifest) -> Option<PathBuf> {
     None
 }
 
+fn sanitize_patch_id(raw: &str) -> Result<String, String> {
+    let s = raw.trim();
+    if s.is_empty() || s == "." || s == ".." || s.contains(['/', '\\', ':']) {
+        return Err(format!("非法补丁 ID: {raw}"));
+    }
+    Ok(s.to_string())
+}
+
+fn sanitize_rel_path(raw: &str) -> Result<PathBuf, String> {
+    let mut out = PathBuf::new();
+    for seg in raw.split(['/', '\\']) {
+        if seg.is_empty() || seg == "." { continue; }
+        if seg == ".." || seg.contains(':') {
+            return Err(format!("拒绝越界补丁路径: {raw}"));
+        }
+        out.push(seg);
+    }
+    if out.as_os_str().is_empty() {
+        return Err(format!("非法空补丁路径: {raw}"));
+    }
+    Ok(out)
+}
+
 fn backup_root(target_dir: &Path) -> PathBuf {
     target_dir.join(".transcore_backup")
 }
@@ -350,7 +373,8 @@ fn apply_patch(
     // 1. Check active patch conflicts
     detect_patch_conflicts(payload, target_dir)?;
 
-    let bdir = backup_dir(target_dir, &payload.manifest.patch_id);
+    let safe_pid = sanitize_patch_id(&payload.manifest.patch_id)?;
+    let bdir = backup_dir(target_dir, &safe_pid);
     let bmanifest_path = bdir.join("backup_manifest.json");
     let existing_record: Option<BackupRecord> = if bmanifest_path.exists() {
         let txt = fs::read_to_string(&bmanifest_path).unwrap_or_default();
@@ -392,7 +416,8 @@ fn apply_patch(
             ));
         }
 
-        let dest = target_dir.join(&entry.target_path);
+        let clean_rel = sanitize_rel_path(&entry.target_path)?;
+        let dest = target_dir.join(&clean_rel);
         if !opts.force && !backup_entries.contains_key(&entry.target_path) {
             if let Some(expected_orig) = &entry.original_sha256 {
                 if dest.exists() {
@@ -417,13 +442,14 @@ fn apply_patch(
     let mut applied_count = 0usize;
 
     for (entry, buf) in &verified_files {
-        let dest = target_dir.join(&entry.target_path);
+        let clean_rel = sanitize_rel_path(&entry.target_path)?;
+        let dest = target_dir.join(&clean_rel);
         if !backup_entries.contains_key(&entry.target_path) {
             if dest.exists() {
                 let orig_bytes = fs::read(&dest)
                     .map_err(|e| format!("读取原文件 {} 失败: {e}", entry.target_path))?;
                 let orig_hash = sha256_bytes(&orig_bytes);
-                let bak_dest = bdir.join(&entry.target_path);
+                let bak_dest = bdir.join(sanitize_rel_path(&entry.target_path)?);
                 if let Some(parent) = bak_dest.parent() {
                     fs::create_dir_all(parent).map_err(|e| format!("创建备份目录失败: {e}"))?;
                 }
@@ -470,7 +496,8 @@ fn apply_patch(
 }
 
 fn restore_backup(payload: &EmbeddedPayload, target_dir: &Path) -> Result<String, String> {
-    let bdir = backup_dir(target_dir, &payload.manifest.patch_id);
+    let safe_pid = sanitize_patch_id(&payload.manifest.patch_id)?;
+    let bdir = backup_dir(target_dir, &safe_pid);
     let bmanifest_path = bdir.join("backup_manifest.json");
     if !bmanifest_path.exists() {
         return Err("未在该目录下找到此补丁的原版备份记录。".into());
@@ -481,7 +508,7 @@ fn restore_backup(payload: &EmbeddedPayload, target_dir: &Path) -> Result<String
     // Verify all backup files exist & pass SHA-256 integrity BEFORE restoring
     for (rel, existed) in &record.entries {
         if *existed {
-            let bak = bdir.join(rel);
+            let bak = bdir.join(sanitize_rel_path(rel)?);
             if !bak.is_file() {
                 return Err(format!("备份文件缺失，无法安全还原: {rel}"));
             }
@@ -499,9 +526,9 @@ fn restore_backup(payload: &EmbeddedPayload, target_dir: &Path) -> Result<String
     let mut restored = 0usize;
 
     for (rel, existed) in &record.entries {
-        let dest = target_dir.join(rel);
+        let dest = target_dir.join(sanitize_rel_path(rel)?);
         if *existed {
-            let bak = bdir.join(rel);
+            let bak = bdir.join(sanitize_rel_path(rel)?);
             if let Some(parent) = dest.parent() {
                 let _ = fs::create_dir_all(parent);
             }
@@ -1042,5 +1069,14 @@ mod tests {
         restore_backup(&payload, &root).unwrap();
         assert_eq!(fs::read(root.join("nested/existing.ini")).unwrap(), original);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rejects_traversal_patch_id_and_target_path() {
+        assert!(sanitize_patch_id("..\\evil").is_err());
+        assert!(sanitize_patch_id("..").is_err());
+        assert!(sanitize_rel_path("..\\outside.dll").is_err());
+        assert!(sanitize_rel_path("C:\\outside.dll").is_err());
+        assert!(sanitize_rel_path("locales/zh_CN.json").is_ok());
     }
 }

@@ -220,10 +220,26 @@ def extract_file(file_path: str) -> List[Dict[str, str]]:
     return units
 
 
+def _safe_patch_id(patch_id: str) -> str:
+    s = patch_id.strip()
+    if not s or s in (".", "..") or any(c in s for c in ("/", "\\", ":")):
+        raise ValueError(f"Unsafe patch_id: {patch_id}")
+    return s
+
+def _safe_rel_dest(root: Path, rel: str) -> Path:
+    if not rel or os.path.isabs(rel) or ":" in rel:
+        raise ValueError(f"Unsafe relative path: {rel}")
+    real_root = os.path.realpath(root)
+    real_dest = os.path.realpath(os.path.join(real_root, rel))
+    if os.path.commonpath([real_root, real_dest]) != real_root or real_dest == real_root:
+        raise ValueError(f"Path escapes target_dir: {rel}")
+    return Path(real_dest)
+
 def patch_dir(target_dir: str, files_map: Dict[str, str], patch_id: str = "default") -> int:
     root = Path(target_dir)
     if not root.is_dir():
         raise FileNotFoundError(f"Target directory not found: {target_dir}")
+    patch_id = _safe_patch_id(patch_id)
     bdir = root / ".lexipatch_backup" / patch_id
     bdir.mkdir(parents=True, exist_ok=True)
     record_path = bdir / "backup_manifest.json"
@@ -233,10 +249,10 @@ def patch_dir(target_dir: str, files_map: Dict[str, str], patch_id: str = "defau
 
     count = 0
     for rel, content in files_map.items():
-        dest = root / rel
+        dest = _safe_rel_dest(root, rel)
         if rel not in entries:
             if dest.exists():
-                bak = bdir / rel
+                bak = _safe_rel_dest(bdir, rel)
                 bak.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(dest, bak)
                 entries[rel] = True
@@ -253,6 +269,7 @@ def patch_dir(target_dir: str, files_map: Dict[str, str], patch_id: str = "defau
 
 def restore_dir(target_dir: str, patch_id: str = "default") -> int:
     root = Path(target_dir)
+    patch_id = _safe_patch_id(patch_id)
     bdir = root / ".lexipatch_backup" / patch_id
     record_path = bdir / "backup_manifest.json"
     if not record_path.exists():
@@ -260,9 +277,9 @@ def restore_dir(target_dir: str, patch_id: str = "default") -> int:
     entries: Dict[str, bool] = json.loads(record_path.read_text(encoding="utf-8")).get("entries", {})
     restored = 0
     for rel, existed in entries.items():
-        dest = root / rel
+        dest = _safe_rel_dest(root, rel)
         if existed:
-            bak = bdir / rel
+            bak = _safe_rel_dest(bdir, rel)
             if bak.exists():
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(bak, dest)
@@ -275,7 +292,13 @@ def restore_dir(target_dir: str, patch_id: str = "default") -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(prog="lexipatch", description="译铸 LexiPatch CLI v2.0.0")
+    if sys.platform == "win32":
+        for _s in (sys.stdout, sys.stderr):
+            if hasattr(_s, "reconfigure"):
+                try: _s.reconfigure(encoding="utf-8", errors="replace")
+                except Exception: pass
+    parser = argparse.ArgumentParser(prog="lexipatch", description="译铸 LexiPatch CLI v2.0.2")
+    parser.add_argument("-V", "--version", action="version", version="lexipatch 2.0.2")
     sub = parser.add_subparsers(dest="cmd")
 
     p_scan = sub.add_parser("scan", help="扫描目录内可汉化资源文件")

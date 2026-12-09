@@ -1,6 +1,6 @@
 [package]
 name = "lexipatch-hook"
-version = "2.0.1"
+version = "2.0.2"
 edition = "2021"
 description = "Non-destructive Windows x64 proxy DLL and Win32/GDI IAT localization hook engine for LexiPatch"
 

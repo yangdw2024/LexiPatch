@@ -40,3 +40,14 @@ class TestLexiPatchCli(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_patch_and_restore_reject_traversal(tmp_path):
+    from lexipatch.cli import patch_dir, restore_dir
+    import pytest
+    with pytest.raises(ValueError):
+        patch_dir(str(tmp_path), {"../evil.json": "{}"}, "p1")
+    with pytest.raises(ValueError):
+        patch_dir(str(tmp_path), {"ok.json": "{}"}, "../evil_id")
+    with pytest.raises(ValueError):
+        restore_dir(str(tmp_path), "../evil_id")
