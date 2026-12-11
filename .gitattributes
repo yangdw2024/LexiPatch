@@ -8,3 +8,4 @@ scripts/** linguist-generated
 python/** linguist-vendored
 npm/** linguist-vendored
 build/** linguist-vendored
+docs/** linguist-vendored
