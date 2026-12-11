@@ -1,6 +1,7 @@
 # 译铸 · LexiPatch
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24932726.svg)](https://doi.org/10.5281/zenodo.24932726)
+[![Release](https://img.shields.io/github/v/release/yangdw2024/LexiPatch?style=flat-square&color=2563eb&label=Release)](https://github.com/yangdw2024/LexiPatch/releases) [![CI](https://img.shields.io/github/actions/workflow/status/yangdw2024/LexiPatch/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/yangdw2024/LexiPatch/actions/workflows/ci.yml) [![Website](https://img.shields.io/badge/Website-Live_Portal-2563eb?style=flat-square&logo=githubpages&logoColor=white)](https://yangdw2024.github.io/LexiPatch/) [![License](https://img.shields.io/github/license/yangdw2024/LexiPatch?style=flat-square)](LICENSE) [![Platform](https://img.shields.io/badge/platform-Windows-475569?style=flat-square)](https://yangdw2024.github.io/LexiPatch/)
 
 > Rust + Tauri 2 + SQLite 驱动的软件汉化与独立 `.exe` 补丁铸造平台
 
@@ -118,3 +119,10 @@ python -m unittest discover -s python/tests -v
 ## License
 
 [MIT](LICENSE)
+
+---
+
+## Governance & Resources
+
+- **Interactive Website**: [https://yangdw2024.github.io/LexiPatch/](https://yangdw2024.github.io/LexiPatch/)
+- **Trust & Policies**: [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Changelog](CHANGELOG.md)
